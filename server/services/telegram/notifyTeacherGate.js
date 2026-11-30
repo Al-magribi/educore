@@ -63,6 +63,51 @@ const sendQuietly = async ({ executor, homebaseId, chatId, message, label }) => 
   }
 };
 
+/**
+ * Kirim ke orang tua lewat bot satuan siswa dulu. Bila gagal (misalnya orang tua
+ * mengikat chat lewat bot satuan kakak/adiknya dan belum pernah Start bot ini),
+ * coba bot satuan anak-anak lainnya. Token yang sama tidak dicoba dua kali.
+ */
+const sendGuardianWithFallback = async ({
+  executor,
+  homebaseId,
+  fallbackHomebaseIds = [],
+  chatId,
+  message,
+  label,
+}) => {
+  const candidates = [
+    Number(homebaseId),
+    ...fallbackHomebaseIds.map(Number).filter((id) => id !== Number(homebaseId)),
+  ];
+  const triedTokens = new Set();
+  let lastResult = { sent: false, reason: "bot_not_ready" };
+
+  for (const candidateId of candidates) {
+    let token = "";
+    try {
+      const config = await getTelegramNotificationConfig(executor, candidateId);
+      token = String(config?.bot_token || "").trim();
+    } catch (error) {
+      console.error(`[telegram] gagal baca config homebase=${candidateId}`, error);
+      continue;
+    }
+    if (!token || triedTokens.has(token)) continue;
+    triedTokens.add(token);
+
+    lastResult = await sendQuietly({
+      executor,
+      homebaseId: candidateId,
+      chatId,
+      message,
+      label: `${label} via homebase=${candidateId}`,
+    });
+    if (lastResult.sent) return lastResult;
+  }
+
+  return lastResult;
+};
+
 const buildGateVars = ({
   name,
   teacherName,
@@ -123,20 +168,29 @@ export const notifyGateTelegramTap = async (
     const results = [];
     const sentChatIds = new Set();
 
-    const queueSend = async ({ chatId, message, label }) => {
+    const queueSend = async ({ chatId, message, label, fallbackHomebaseIds = [] }) => {
       const normalizedChatId = String(chatId || "").trim();
       if (!normalizedChatId || sentChatIds.has(normalizedChatId)) {
         return;
       }
       sentChatIds.add(normalizedChatId);
       results.push(
-        await sendQuietly({
-          executor,
-          homebaseId,
-          chatId: normalizedChatId,
-          message,
-          label,
-        }),
+        fallbackHomebaseIds.length
+          ? await sendGuardianWithFallback({
+              executor,
+              homebaseId,
+              fallbackHomebaseIds,
+              chatId: normalizedChatId,
+              message,
+              label,
+            })
+          : await sendQuietly({
+              executor,
+              homebaseId,
+              chatId: normalizedChatId,
+              message,
+              label,
+            }),
       );
     };
 
@@ -221,6 +275,7 @@ export const notifyGateTelegramTap = async (
             }),
           ),
           label: `ortu/guru chat=${guardian.chat_id} siswa=${userId}`,
+          fallbackHomebaseIds: guardian.homebase_ids,
         });
       }
 

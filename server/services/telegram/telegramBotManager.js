@@ -172,9 +172,10 @@ export const bindParentTelegramChat = async (
      FROM public.u_users u
      JOIN public.u_parent_students ps
        ON ps.parent_user_id = u.id
-      AND ps.homebase_id = $1
+     LEFT JOIN public.u_students s ON s.user_id = ps.student_id
      LEFT JOIN public.u_parents p ON p.user_id = u.id
      WHERE u.id = $2
+       AND $1 IN (ps.homebase_id, s.homebase_id)
        AND u.role = 'parent'
        AND u.is_active = true
      LIMIT 1`,
