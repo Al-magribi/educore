@@ -1,5 +1,3 @@
--- Wali kelas per periode: public.a_class_homeroom.
---
 -- Sebelumnya wali kelas hanya disimpan di a_class.homeroom_teacher_id tanpa
 -- periode. Setelah periode berganti, wali kelas lama tetap punya akses ke kelas
 -- dan siswanya. Sekarang:
