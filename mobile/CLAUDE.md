@@ -32,6 +32,7 @@ Penyesuaian terhadap AGENTS.md: proyek ini **JavaScript**, jadi rute ditulis `_l
 - Tambah paket selalu dengan `npx expo install <paket>`. Kalau `npm install` paket non-Expo gagal karena konflik peer dependency (mis. `react-dom`), pasang dulu pasangannya lewat `npx expo install`. Jangan memakai `--force`/`--legacy-peer-deps`.
 - Data: `@reduxjs/toolkit` + **RTK Query** (sama dengan web). Penyimpanan: `expo-secure-store` untuk token, `@react-native-async-storage/async-storage` untuk domain & info sekolah.
 - Notifikasi: `expo-notifications` + `expo-device`. Ikon: `lucide-react-native` (+ `react-native-svg`). Tanggal: `dayjs` locale `id`, zona `Asia/Jakarta`. Font: Open Sans (`@expo-google-fonts/open-sans`).
+- **Ikon selalu diimpor dari `src/ui/icons.js`**, bukan dari `"lucide-react-native"` langsung. Metro tidak membuang ekspor yang tidak dipakai, jadi import dari paket utama memasukkan ±1.500 ikon ke bundle (3,2 MB → 5,7 MB). Ikon baru: tambahkan satu baris `export { default as Nama } from "lucide-react-native/icons/nama-kebab"` di sana.
 - **Tidak ada library UI kit** (React Native Paper, NativeBase, Tamagui, dsb.) tanpa persetujuan. Komponen dibuat sendiri di `src/ui/` dari token.
 - Jangan memakai paket yang butuh kode native di luar config plugin Expo tanpa persetujuan. Jangan mengedit folder `android/` yang dihasilkan prebuild secara manual. Ubah lewat `app.config.js`/config plugin.
 - `mobile/package.json` berdiri sendiri. Jangan menambah dependency mobile ke `package.json` root atau `client/`.
@@ -110,6 +111,11 @@ Sumber: https://colorhunt.co/palette/1b365d005a9c60c1e5a0e0ef
 | `ChildSwitcher` | Pemilih anak untuk orang tua (chip horizontal; tersembunyi bila 1 anak) |
 | `EmptyState` / `ErrorState` | Ikon + kalimat langkah berikutnya + tombol aksi (mis. "Coba lagi") |
 | `Skeleton` | Placeholder saat memuat |
+| `AttendanceSummary` | Persentase kehadiran + jumlah per status dalam sebulan |
+| `ScreenHeader` | Judul layar + subjudul + aksi kanan opsional |
+| `InlineAlert` | Pesan di dalam layar/form (`info` / `warning` / `danger`) |
+| `SchoolLogo` | Logo sekolah dari server, ikon sekolah bila tidak ada/gagal dimuat |
+| `AppText` | Teks dengan tipografi token (`variant`, `tone`). Pakai ini, bukan `<Text>` mentah |
 
 Pakai komponen ini dulu sebelum menulis `StyleSheet` sendiri. Komponen baru yang dipakai di 2+ layar dipindah ke `src/ui/`.
 

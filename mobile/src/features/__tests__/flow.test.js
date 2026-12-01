@@ -1,0 +1,351 @@
+// Integrasi: store + endpoint asli terhadap mock server (mock/server.js).
+// Membuktikan alur login → data → notifikasi → sesi dicabut → keluar.
+import { spawn } from "node:child_process";
+import http from "node:http";
+import path from "node:path";
+
+import { api } from "../../api/api";
+import { makeStore } from "../../api/store";
+import { getToken } from "../../storage/authToken";
+import { attendanceApi } from "../attendance/api";
+import { authApi } from "../auth/api";
+import { ROLE_DENIED_MESSAGE } from "../auth/roles";
+import { signIn, signOut } from "../auth/session";
+import { homeApi } from "../home/api";
+import { notificationsApi } from "../notifications/api";
+import { schoolApi } from "../school/api";
+import { evaluateAppInfo } from "../school/appInfo";
+import { schoolInfoUpdated, schoolSelected } from "../school/schoolSlice";
+import { loadPushDevice } from "../../push/pushStorage";
+import { registerPushDevice } from "../../push/registerDevice";
+import { routeForNotification } from "../../push/pushData";
+
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
+);
+
+const mockSecureStore = new Map();
+jest.mock("expo-secure-store", () => ({
+  getItemAsync: jest.fn(async (key) => mockSecureStore.get(key) ?? null),
+  setItemAsync: jest.fn(async (key, value) => {
+    mockSecureStore.set(key, value);
+  }),
+  deleteItemAsync: jest.fn(async (key) => {
+    mockSecureStore.delete(key);
+  }),
+}));
+
+// Modul native expo-notifications diganti: izin & token bisa diatur per tes.
+const mockPush = { permission: "granted", token: "ExponentPushToken[uji-1]" };
+jest.mock("../../push/notifications", () => ({
+  getPushPermission: jest.fn(async () => mockPush.permission),
+  ensureAttendanceChannel: jest.fn(async () => {}),
+  getExpoPushToken: jest.fn(async () =>
+    mockPush.token ? { token: mockPush.token } : { token: null, reason: "emulator" },
+  ),
+  deviceName: () => "Pixel Uji",
+}));
+
+jest.setTimeout(30000);
+
+const PORT = 4600 + Math.floor(Math.random() * 300);
+const BASE_URL = `http://127.0.0.1:${PORT}`;
+let server;
+
+// jest-expo mengganti fetch global dengan expo/fetch yang butuh modul native.
+// Untuk tes ini, fetch diganti versi node:http yang mengembalikan Response biasa.
+// fetchBaseQuery memanggil fetch global saat request, jadi kode aplikasi tidak berubah.
+async function nodeHttpFetch(input, init = {}) {
+  const request = typeof input === "string" ? new Request(input, init) : input;
+  const headers = {};
+  request.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  const body = ["GET", "HEAD"].includes(request.method) ? null : await request.text();
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      request.url,
+      { method: request.method, headers, agent: false },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+        });
+        res.on("end", () =>
+          resolve(new Response(text, { status: res.statusCode, headers: res.headers })),
+        );
+      },
+    );
+    req.on("error", () => reject(new TypeError("Network request failed")));
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+const originalFetch = global.fetch;
+
+beforeAll(async () => {
+  global.fetch = nodeHttpFetch;
+  // Jest dijalankan dari folder mobile/.
+  server = spawn(process.execPath, [path.join(process.cwd(), "mock", "server.js")], {
+    env: { ...process.env, PORT: String(PORT), MOCK_DELAY_MS: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("mock server tidak mulai")), 15000);
+    server.stdout.on("data", (chunk) => {
+      if (String(chunk).includes("berjalan")) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    server.on("exit", (code) => reject(new Error(`mock server keluar (${code})`)));
+  });
+});
+
+afterAll(async () => {
+  // autoBatch RTK menjadwalkan requestAnimationFrame setelah dispatch terakhir;
+  // tunggu agar tidak berjalan setelah lingkungan jest dibongkar.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  global.fetch = originalFetch;
+  server?.kill();
+});
+
+const setupStore = async () => {
+  const store = makeStore();
+  const appInfo = await store.dispatch(schoolApi.endpoints.getAppInfo.initiate(BASE_URL)).unwrap();
+  const result = evaluateAppInfo(appInfo, "1.0.0");
+  expect(result.ok).toBe(true);
+  store.dispatch(
+    schoolSelected({
+      host: `127.0.0.1:${PORT}`,
+      baseUrl: BASE_URL,
+      school: result.school,
+      features: result.features,
+      apiVersion: result.apiVersion,
+    }),
+  );
+  return store;
+};
+
+const run = (store, endpoint, arg) => store.dispatch(endpoint.initiate(arg, { forceRefetch: true }));
+
+describe("alur aplikasi terhadap mock server", () => {
+  afterEach(async () => {
+    mockSecureStore.clear();
+  });
+
+  it("app-info: sekolah demo mendukung aplikasi", async () => {
+    const store = await setupStore();
+    expect(store.getState().school).toMatchObject({
+      status: "selected",
+      school: { name: "SMA EduCore Demo" },
+      features: ["attendance_push"],
+    });
+  });
+
+  it("salah kata sandi → pesan server, tanpa token", async () => {
+    const store = await setupStore();
+    await expect(
+      store.dispatch(signIn({ username: "ortu", password: "salah" })),
+    ).rejects.toMatchObject({ status: 401, data: { message: "Password salah." } });
+    expect(getToken()).toBeNull();
+    expect(store.getState().session.status).not.toBe("signedIn");
+  });
+
+  it("akun guru ditolak server tanpa token", async () => {
+    const store = await setupStore();
+    await expect(
+      store.dispatch(signIn({ username: "guru", password: "guru123" })),
+    ).rejects.toMatchObject({ status: 403, data: { message: ROLE_DENIED_MESSAGE } });
+    expect(getToken()).toBeNull();
+    const state = await fetch(`${BASE_URL}/__mock`).then((r) => r.json());
+    expect(state.sessions).toBe(0);
+  });
+
+  it("orang tua: login, beranda, absensi anak, akses anak lain ditolak", async () => {
+    const store = await setupStore();
+    const user = await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+    expect(user.role).toBe("parent");
+    expect(store.getState().session.status).toBe("signedIn");
+    expect(getToken()).toMatch(/^mock\./);
+    expect(mockSecureStore.get("educore.auth_token")).toBe(getToken());
+
+    const home = await run(store, homeApi.endpoints.getHome).unwrap();
+    expect(home.role).toBe("parent");
+    expect(home.children.map((c) => c.student.id)).toEqual([101, 102]);
+
+    const attendance = await run(store, attendanceApi.endpoints.getAttendance, {
+      studentId: 102,
+      month: "2026-11",
+    }).unwrap();
+    expect(attendance.student.id).toBe(102);
+    expect(attendance.items).toHaveLength(30);
+
+    const denied = await run(store, attendanceApi.endpoints.getAttendance, {
+      studentId: 103,
+      month: "2026-11",
+    });
+    expect(denied.error).toMatchObject({ status: 403 });
+    // 403 bukan sesi berakhir.
+    expect(store.getState().session.status).toBe("signedIn");
+
+    await store.dispatch(signOut());
+  });
+
+  it("notifikasi: halaman berikutnya, tandai dibaca, badge berkurang", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+
+    const sub = store.dispatch(notificationsApi.endpoints.getNotifications.initiate());
+    await sub;
+    const select = notificationsApi.endpoints.getNotifications.select();
+    let data = select(store.getState()).data;
+    expect(data.pages[0].items.length).toBeGreaterThan(0);
+    const unreadBefore = data.pages[0].unread_count;
+
+    if (data.pages[0].next_cursor) {
+      await store.dispatch(
+        notificationsApi.endpoints.getNotifications.initiate(undefined, { direction: "forward" }),
+      );
+      data = select(store.getState()).data;
+      expect(data.pages.length).toBe(2);
+      const ids = data.pages.flatMap((p) => p.items.map((i) => i.id));
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+
+    const firstUnread = data.pages.flatMap((p) => p.items).find((i) => !i.read_at);
+    if (firstUnread) {
+      await store
+        .dispatch(notificationsApi.endpoints.markNotificationsRead.initiate({ ids: [firstUnread.id] }))
+        .unwrap();
+      data = select(store.getState()).data;
+      expect(data.pages[0].unread_count).toBe(unreadBefore - 1);
+    }
+
+    await store
+      .dispatch(notificationsApi.endpoints.markNotificationsRead.initiate({ all: true }))
+      .unwrap();
+    expect(select(store.getState()).data.pages[0].unread_count).toBe(0);
+
+    sub.unsubscribe();
+    await store.dispatch(signOut());
+  });
+
+  it("sesi dicabut server → 401 → sesi berakhir, token dihapus", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+    await fetch(`${BASE_URL}/__mock/revoke-all`, { method: "POST" });
+
+    const result = await run(store, homeApi.endpoints.getHome);
+    expect(result.error).toMatchObject({
+      status: 401,
+      data: { message: "Sesi berakhir, silakan masuk lagi." },
+    });
+    expect(getToken()).toBeNull();
+    expect(mockSecureStore.has("educore.auth_token")).toBe(false);
+    expect(store.getState().session).toMatchObject({
+      status: "signedOut",
+      notice: "Sesi berakhir, silakan masuk lagi.",
+    });
+
+    // Cache akun lama dibuang setelah request selesai.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(Object.keys(store.getState().api.queries)).toHaveLength(0);
+  });
+
+  it("keluar & ganti sekolah: sesi dicabut di server, sekolah dilupakan", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu1", password: "ortu123" }));
+    const token = getToken();
+
+    await store.dispatch(signOut({ forgetSchool: true }));
+    expect(getToken()).toBeNull();
+    expect(store.getState().school.status).toBe("none");
+    expect(store.getState().session.status).toBe("signedOut");
+
+    const res = await fetch(`${BASE_URL}/api/auth/load-user`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("push: perangkat didaftarkan setelah login dan dilepas saat keluar", async () => {
+    mockPush.permission = "granted";
+    mockPush.token = "ExponentPushToken[uji-1]";
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+
+    await expect(store.dispatch(registerPushDevice())).resolves.toEqual({ registered: true });
+    let state = await fetch(`${BASE_URL}/__mock`).then((r) => r.json());
+    expect(state.devices).toContainEqual(
+      expect.objectContaining({
+        token: "ExponentPushToken[uji-1]",
+        user_id: 101,
+        is_active: true,
+        device_name: "Pixel Uji",
+        app_version: expect.any(String),
+      }),
+    );
+    expect(await loadPushDevice()).toEqual({ token: "ExponentPushToken[uji-1]", baseUrl: BASE_URL });
+
+    // Notifikasi scan berisi data untuk membuka Absensi siswa & tanggalnya.
+    await fetch(`${BASE_URL}/__mock/scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ student_id: 101, event: "checkin" }),
+    });
+    const page = await run(store, notificationsApi.endpoints.getNotifications).unwrap();
+    const route = routeForNotification(page.pages[0].items[0].data);
+    expect(route).toEqual({
+      pathname: "/attendance",
+      params: { student_id: "101", date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) },
+    });
+
+    store.dispatch(api.util.resetApiState());
+    await store.dispatch(signOut());
+    state = await fetch(`${BASE_URL}/__mock`).then((r) => r.json());
+    expect(state.devices.find((d) => d.token === "ExponentPushToken[uji-1]").is_active).toBe(false);
+    expect(await loadPushDevice()).toBeNull();
+  });
+
+  it("push: tidak mendaftar tanpa izin, tanpa login, atau bila server tidak mendukung", async () => {
+    const store = await setupStore();
+    await expect(store.dispatch(registerPushDevice())).resolves.toMatchObject({
+      registered: false,
+      reason: "signed_out",
+    });
+    await store.dispatch(signIn({ username: "ortu1", password: "ortu123" }));
+
+    mockPush.permission = "denied";
+    await expect(store.dispatch(registerPushDevice())).resolves.toMatchObject({
+      reason: "permission",
+    });
+
+    mockPush.permission = "granted";
+    mockPush.token = null;
+    await expect(store.dispatch(registerPushDevice())).resolves.toMatchObject({
+      reason: "emulator",
+    });
+
+    store.dispatch(
+      schoolInfoUpdated({ school: { name: "Lama" }, features: [], apiVersion: 1 }),
+    );
+    await expect(store.dispatch(registerPushDevice())).resolves.toMatchObject({
+      reason: "unsupported",
+    });
+    mockPush.token = "ExponentPushToken[uji-1]";
+    store.dispatch(api.util.resetApiState());
+    await store.dispatch(signOut());
+  });
+
+  it("load-user dengan Bearer mengembalikan profil siswa", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+    const me = await run(store, authApi.endpoints.loadUser).unwrap();
+    expect(me).toMatchObject({ role: "student", nis: "2024001", class_name: "XI IPA 1" });
+    store.dispatch(api.util.resetApiState());
+    await store.dispatch(signOut());
+  });
+});

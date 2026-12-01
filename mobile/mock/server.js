@@ -1,0 +1,720 @@
+#!/usr/bin/env node
+// Mock API server sekolah untuk mengembangkan aplikasi sebelum endpoint asli
+// (main + feature/lms) selesai. Meniru kontrak docs/RANCANGAN.md §4 dan pesan
+// error server asli (RouterAuth.js, authorize.js). Tanpa dependency: node:http.
+//
+//   npm run mock                      # port 4000
+//   PORT=4100 MOCK_DELAY_MS=1500 npm run mock
+//
+// Lihat mock/README.md untuk akun contoh dan endpoint simulasi (/__mock/*).
+
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+
+// ---------------------------------------------------------------------------
+// Konfigurasi lewat env
+// ---------------------------------------------------------------------------
+const env = process.env;
+const PORT = Number(env.PORT || 4000);
+const DELAY_MS = Number(env.MOCK_DELAY_MS ?? 300);
+const CONFIG = {
+  notEducore: env.MOCK_NOT_EDUCORE === "1",
+  mobileEnabled: env.MOCK_MOBILE_ENABLED !== "false",
+  minAppVersion: env.MOCK_MIN_APP_VERSION || "1.0.0",
+  features: (env.MOCK_FEATURES ?? "attendance_push")
+    .split(",")
+    .map((f) => f.trim())
+    .filter(Boolean),
+};
+
+const LOGO_PATH = path.join(__dirname, "..", "assets", "icon.png");
+
+// ---------------------------------------------------------------------------
+// Data contoh
+// ---------------------------------------------------------------------------
+const SCHOOL = { name: "SMA EduCore Demo", logo_url: "/assets/web/logo.png" };
+
+const USERS = [
+  {
+    id: 101,
+    username: "siswa",
+    password: "siswa123",
+    role: "student",
+    full_name: "Ahmad Fauzi",
+    gender: "L",
+    nis: "2024001",
+    class_name: "XI IPA 1",
+  },
+  {
+    id: 102,
+    username: "siswa2",
+    password: "siswa123",
+    role: "student",
+    full_name: "Siti Aminah",
+    gender: "P",
+    nis: "2024002",
+    class_name: "X IPS 2",
+  },
+  {
+    id: 103,
+    username: "siswa3",
+    password: "siswa123",
+    role: "student",
+    full_name: "Rina Kartika",
+    gender: "P",
+    nis: "2024003",
+    class_name: "XII IPA 2",
+  },
+  // 1 akun orang tua bisa banyak anak; 1 siswa hanya milik 1 akun (u_parent_students).
+  {
+    id: 201,
+    username: "ortu",
+    password: "ortu123",
+    role: "parent",
+    full_name: "Budi Santoso",
+    gender: "L",
+    children: [101, 102],
+  },
+  {
+    id: 202,
+    username: "ortu1",
+    password: "ortu123",
+    role: "parent",
+    full_name: "Dewi Lestari",
+    gender: "P",
+    children: [103],
+  },
+  {
+    id: 301,
+    username: "guru",
+    password: "guru123",
+    role: "teacher",
+    full_name: "Hendra Wijaya",
+    gender: "L",
+  },
+];
+
+const findUser = (id) => USERS.find((u) => u.id === id);
+const parentsOf = (studentId) =>
+  USERS.filter((u) => u.role === "parent" && u.children.includes(studentId));
+
+const publicUser = (user) => {
+  const { password: _password, children, ...rest } = user;
+  const base = { ...rest, img_url: null, is_active: true };
+  if (user.role === "parent") {
+    // Mirip load-user web: anak utama + jumlah anak.
+    const first = findUser(children[0]);
+    return {
+      ...base,
+      student_id: first.id,
+      student_name: first.full_name,
+      student_nis: first.nis,
+      class_name: first.class_name,
+    };
+  }
+  return base;
+};
+
+const studentSummary = (s) => ({
+  id: s.id,
+  full_name: s.full_name,
+  nis: s.nis,
+  class_name: s.class_name,
+  gender: s.gender,
+  img_url: null,
+});
+
+// ---------------------------------------------------------------------------
+// Waktu (Asia/Jakarta = UTC+7, tanpa DST)
+// ---------------------------------------------------------------------------
+const JKT_MS = 7 * 60 * 60 * 1000;
+const pad = (n) => String(n).padStart(2, "0");
+
+const jakartaNow = () => {
+  const d = new Date(Date.now() + JKT_MS);
+  return {
+    date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
+    month: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`,
+    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
+  };
+};
+
+const toIso = (date, minutes, seconds = 0) =>
+  `${date}T${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}:${pad(seconds)}+07:00`;
+
+const dayOfWeek = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+
+const daysInMonth = (month) => {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+};
+
+const addDays = (date, delta) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+};
+
+// ---------------------------------------------------------------------------
+// Absensi harian (deterministik per siswa + tanggal)
+// ---------------------------------------------------------------------------
+const seeded = (key) => {
+  const hash = crypto.createHash("sha1").update(key).digest();
+  return hash.readUInt32BE(0) / 0xffffffff;
+};
+
+const CHECKIN_LIMIT = 7 * 60; // 07.00
+const CHECKOUT_START = 15 * 60; // 15.00
+
+// Koreksi manual lewat /__mock/scan disimpan di sini dan menimpa data acak.
+const overrides = new Map(); // `${studentId}:${date}` -> partial item
+
+function attendanceFor(studentId, date) {
+  const now = jakartaNow();
+  const base = { date, checkin_at: null, checkout_at: null, late_minutes: 0, note: null };
+  const override = overrides.get(`${studentId}:${date}`);
+
+  const dow = dayOfWeek(date);
+  if (dow === 0 || dow === 6) return { ...base, status: "libur", note: "Akhir pekan", ...override };
+
+  const r = seeded(`${studentId}:${date}`);
+  let item;
+  if (r < 0.05) item = { ...base, status: "alpa" };
+  else if (r < 0.1) item = { ...base, status: "sakit", note: "Surat dokter" };
+  else if (r < 0.15) item = { ...base, status: "izin", note: "Acara keluarga" };
+  else {
+    const late = r < 0.27;
+    const checkin = late
+      ? CHECKIN_LIMIT + 5 + Math.floor(seeded(`in:${studentId}:${date}`) * 35)
+      : 6 * 60 + 25 + Math.floor(seeded(`in:${studentId}:${date}`) * 34);
+    const checkout = CHECKOUT_START + Math.floor(seeded(`out:${studentId}:${date}`) * 30);
+    item = {
+      ...base,
+      status: late ? "terlambat" : "hadir",
+      late_minutes: late ? checkin - CHECKIN_LIMIT : 0,
+      checkin_at: toIso(date, checkin, Math.floor(r * 59)),
+      checkout_at: toIso(date, checkout, Math.floor(r * 47)),
+    };
+  }
+
+  // Hari ini: belum ada scan sebelum jamnya, dan belum pulang sebelum jam pulang.
+  if (date === now.date && !override) {
+    if (item.checkin_at) {
+      const checkinMin = Number(item.checkin_at.slice(11, 13)) * 60 + Number(item.checkin_at.slice(14, 16));
+      const checkoutMin = Number(item.checkout_at.slice(11, 13)) * 60 + Number(item.checkout_at.slice(14, 16));
+      if (now.minutes < checkinMin) item = { ...base, status: "belum_absen" };
+      else if (now.minutes < checkoutMin) item = { ...item, checkout_at: null };
+    } else if (item.status === "alpa") {
+      item = { ...base, status: "belum_absen" };
+    }
+  }
+
+  return { ...item, ...override };
+}
+
+function monthAttendance(studentId, month) {
+  const today = jakartaNow().date;
+  const items = [];
+  for (let day = 1; day <= daysInMonth(month); day += 1) {
+    const date = `${month}-${pad(day)}`;
+    if (date > today) break;
+    items.push(attendanceFor(studentId, date));
+  }
+  items.reverse(); // terbaru dulu
+  return items;
+}
+
+function summarize(items) {
+  const summary = { hadir: 0, terlambat: 0, izin: 0, sakit: 0, alpa: 0, libur: 0, belum_absen: 0 };
+  for (const item of items) summary[item.status] = (summary[item.status] ?? 0) + 1;
+  summary.school_days = items.filter((i) => i.status !== "libur").length;
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Notifikasi (inbox) & perangkat
+// ---------------------------------------------------------------------------
+const notifications = []; // { id, user_id, category, ref_key, title, body, data, created_at, read_at }
+const devices = new Map(); // expo_push_token -> { user_id, ... }
+let nextNotificationId = 1;
+
+const monthNames = [
+  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+];
+const dayNames = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+const hhmm = (iso) => `${iso.slice(11, 13)}.${iso.slice(14, 16)}`;
+const shortDate = (date) =>
+  `${dayNames[dayOfWeek(date)]}, ${Number(date.slice(8, 10))} ${monthNames[Number(date.slice(5, 7)) - 1]}`;
+
+function pushNotification(userId, { category, refKey, title, body, data, createdAt, read }) {
+  const exists = notifications.some(
+    (n) => n.user_id === userId && n.category === category && n.ref_key === refKey,
+  );
+  if (exists) return null; // idempoten: UNIQUE (user_id, category, ref_key)
+  const id = nextNotificationId;
+  nextNotificationId += 1;
+  const notification = {
+    id,
+    user_id: userId,
+    category,
+    ref_key: refKey,
+    title,
+    body,
+    data: { ...data, notification_id: id },
+    created_at: createdAt ?? new Date().toISOString(),
+    read_at: read ? createdAt ?? new Date().toISOString() : null,
+  };
+  notifications.push(notification);
+  return notification;
+}
+
+// Isi pesan mengikuti RANCANGAN.md §5.2. Akun siswa memakai "Kamu".
+function attendanceMessage(recipient, student, event, item) {
+  const self = recipient.id === student.id;
+  const name = student.full_name.split(" ")[0];
+  if (event === "checkout") {
+    return {
+      title: self ? "Kamu sudah tercatat pulang" : `${name} sudah pulang`,
+      body: `Pulang ${hhmm(item.checkout_at)}`,
+    };
+  }
+  if (item.late_minutes > 0) {
+    return {
+      title: self ? "Kamu tercatat terlambat" : `${name} tiba terlambat`,
+      body: `Masuk ${hhmm(item.checkin_at)} · Terlambat ${item.late_minutes} menit`,
+    };
+  }
+  return {
+    title: self ? "Kamu sudah tercatat masuk" : `${name} sudah tiba di sekolah`,
+    body: `Masuk ${hhmm(item.checkin_at)} · Tepat waktu`,
+  };
+}
+
+function notifyAttendance(student, event, item, { refKey, read = false } = {}) {
+  const recipients = [student, ...parentsOf(student.id)];
+  const at = event === "checkout" ? item.checkout_at : item.checkin_at;
+  return recipients
+    .map((recipient) =>
+      pushNotification(recipient.id, {
+        category: event === "checkout" ? "attendance_checkout" : "attendance_checkin",
+        refKey: `${refKey}:${recipient.id}`,
+        ...attendanceMessage(recipient, student, event, item),
+        data: { type: "attendance", event, student_id: student.id, date: item.date },
+        createdAt: new Date(at).toISOString(),
+        read,
+      }),
+    )
+    .filter(Boolean);
+}
+
+// Riwayat 7 hari terakhir agar inbox tidak kosong saat pertama dibuka.
+function seedNotifications() {
+  const today = jakartaNow().date;
+  const students = USERS.filter((u) => u.role === "student");
+  const events = [];
+  for (let back = 7; back >= 0; back -= 1) {
+    const date = addDays(today, -back);
+    for (const s of students) {
+      const item = attendanceFor(s.id, date);
+      if (item.checkin_at) events.push({ s, event: "checkin", item, at: item.checkin_at, back });
+      if (item.checkout_at) events.push({ s, event: "checkout", item, at: item.checkout_at, back });
+    }
+  }
+  events.sort((a, b) => a.at.localeCompare(b.at));
+  for (const { s, event, item, back } of events) {
+    notifyAttendance(s, event, item, { refKey: `seed:${event}:${s.id}:${item.date}`, read: back >= 2 });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sesi (Bearer)
+// ---------------------------------------------------------------------------
+const sessions = new Map(); // token -> { user_id, revoked }
+
+function authorize(req, roles) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : null;
+  if (!token) return { status: 401, body: { message: "Akses tidak diizinkan (Token tidak ditemukan)" } };
+  const session = sessions.get(token);
+  if (!session || session.revoked) return { status: 401, body: { message: "Token tidak valid." } };
+  const user = findUser(session.user_id);
+  if (!user) return { status: 401, body: { message: "User tidak ditemukan" } };
+  if (roles && !roles.includes(user.role)) {
+    return {
+      status: 403,
+      body: { message: `Akses dilarang. Membutuhkan hak akses: ${roles.join(", ")}` },
+    };
+  }
+  return { user, token };
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+const routes = [];
+const route = (method, pattern, handler) => {
+  const keys = [];
+  const regex = new RegExp(
+    `^${pattern.replace(/:(\w+)/g, (_m, key) => {
+      keys.push(key);
+      return "([^/]+)";
+    })}$`,
+  );
+  routes.push({ method, regex, keys, handler });
+};
+
+const MOBILE_ROLES = ["student", "parent"];
+
+route("GET", "/api/mobile/app-info", () => {
+  if (CONFIG.notEducore) return { status: 200, body: { app: "wordpress", version: "6.0" } };
+  return {
+    status: 200,
+    body: {
+      app: "educore",
+      api_version: 1,
+      school: SCHOOL,
+      domains: ["cbt", "database", "lms", "finance"],
+      mobile: {
+        enabled: CONFIG.mobileEnabled,
+        min_app_version: CONFIG.minAppVersion,
+        features: CONFIG.features,
+      },
+    },
+  };
+});
+
+route("POST", "/api/auth/signin", ({ req, body }) => {
+  const username = String(body?.username || "").trim();
+  const password = String(body?.password || "").trim();
+  if (!username || !password) {
+    return { status: 400, body: { message: "Username dan password wajib diisi." } };
+  }
+  const user = USERS.find((u) => u.username === username);
+  if (!user) return { status: 401, body: { message: "Username tidak ditemukan." } };
+  if (user.password !== password) return { status: 401, body: { message: "Password salah." } };
+
+  const fromApp = req.headers["x-client"] === "educore-mobile";
+  // Server asli menolak login aplikasi untuk role selain siswa/orang tua tanpa
+  // menerbitkan token (server/router/auth/RouterAuth.js di main).
+  if (fromApp && !MOBILE_ROLES.includes(user.role)) {
+    return {
+      status: 403,
+      body: {
+        message:
+          "Aplikasi ini untuk siswa dan orang tua. Guru dan staf silakan memakai website sekolah.",
+      },
+    };
+  }
+
+  const response = { message: "Login berhasil", user: publicUser(user) };
+  // Server asli hanya menambahkan token di body untuk klien mobile (RANCANGAN.md §4.2).
+  if (fromApp) {
+    const token = `mock.${crypto.randomBytes(24).toString("hex")}`;
+    sessions.set(token, { user_id: user.id, revoked: false });
+    response.token = token;
+  }
+  return { status: 200, body: response };
+});
+
+route("GET", "/api/auth/load-user", ({ req }) => {
+  const auth = authorize(req, ["admin", "student", "teacher", "parent", "tahfiz", "staff"]);
+  if (!auth.user) return auth;
+  return { status: 200, body: publicUser(auth.user) };
+});
+
+route("POST", "/api/auth/logout", ({ req }) => {
+  const auth = authorize(req);
+  if (auth.token) {
+    sessions.get(auth.token).revoked = true;
+    for (const device of devices.values()) {
+      if (device.session_token === auth.token) device.is_active = false;
+    }
+  }
+  return { status: 200, body: { message: "Berhasil keluar." } };
+});
+
+route("POST", "/api/mobile/devices", ({ req, body }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const token = String(body?.expo_push_token || "");
+  if (!/^Expo(nent)?PushToken\[[^\]\s]+\]$/.test(token)) {
+    return { status: 400, body: { message: "Token notifikasi tidak valid." } };
+  }
+  devices.set(token, {
+    user_id: auth.user.id,
+    session_token: auth.token,
+    platform: body.platform || "android",
+    app_version: body.app_version || null,
+    device_name: body.device_name || null,
+    is_active: true,
+    last_seen_at: new Date().toISOString(),
+  });
+  return { status: 200, body: { message: "Perangkat terdaftar." } };
+});
+
+route("DELETE", "/api/mobile/devices/:token", ({ req, params }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const device = devices.get(decodeURIComponent(params.token));
+  if (device && device.user_id === auth.user.id) device.is_active = false;
+  return { status: 200, body: { message: "Perangkat dinonaktifkan." } };
+});
+
+route("GET", "/api/mobile/notifications", ({ req, query }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const limit = Math.min(Math.max(Number(query.get("limit")) || 20, 1), 50);
+  const cursor = Number(query.get("cursor")) || null;
+  const mine = notifications
+    .filter((n) => n.user_id === auth.user.id)
+    .sort((a, b) => b.id - a.id);
+  const page = mine.filter((n) => cursor === null || n.id < cursor).slice(0, limit + 1);
+  const hasMore = page.length > limit;
+  const items = page.slice(0, limit).map(({ user_id: _u, ref_key: _r, ...n }) => n);
+  return {
+    status: 200,
+    body: {
+      items,
+      next_cursor: hasMore ? items[items.length - 1].id : null,
+      unread_count: mine.filter((n) => !n.read_at).length,
+    },
+  };
+});
+
+route("POST", "/api/mobile/notifications/read", ({ req, body }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const ids = Array.isArray(body?.ids) ? body.ids.map(Number) : [];
+  if (!body?.all && ids.length === 0) {
+    return { status: 400, body: { message: "Kirim ids atau all: true." } };
+  }
+  const now = new Date().toISOString();
+  let updated = 0;
+  for (const n of notifications) {
+    if (n.user_id !== auth.user.id || n.read_at) continue;
+    if (body.all || ids.includes(n.id)) {
+      n.read_at = now;
+      updated += 1;
+    }
+  }
+  const unread = notifications.filter((n) => n.user_id === auth.user.id && !n.read_at).length;
+  return { status: 200, body: { updated, unread_count: unread } };
+});
+
+route("GET", "/api/lms/mobile/home", ({ req }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const now = jakartaNow();
+  if (auth.user.role === "student") {
+    return {
+      status: 200,
+      body: {
+        role: "student",
+        date: now.date,
+        student: studentSummary(auth.user),
+        today: attendanceFor(auth.user.id, now.date),
+        month: now.month,
+        month_summary: summarize(monthAttendance(auth.user.id, now.month)),
+      },
+    };
+  }
+  return {
+    status: 200,
+    body: {
+      role: "parent",
+      date: now.date,
+      children: auth.user.children.map((id) => ({
+        student: studentSummary(findUser(id)),
+        today: attendanceFor(id, now.date),
+      })),
+    },
+  };
+});
+
+route("GET", "/api/lms/mobile/attendance", ({ req, query }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const month = query.get("month") || jakartaNow().month;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return { status: 400, body: { message: "Format bulan harus YYYY-MM." } };
+  }
+
+  let student = auth.user;
+  if (auth.user.role === "parent") {
+    const requested = Number(query.get("student_id"));
+    if (!requested) return { status: 400, body: { message: "student_id wajib diisi." } };
+    if (!auth.user.children.includes(requested)) {
+      return { status: 403, body: { message: "Anda tidak memiliki akses ke data siswa ini." } };
+    }
+    student = findUser(requested);
+  }
+
+  const items = monthAttendance(student.id, month);
+  return {
+    status: 200,
+    body: { student: studentSummary(student), month, items, summary: summarize(items) },
+  };
+});
+
+// ----- Simulasi (bukan bagian kontrak) -------------------------------------
+
+route("GET", "/__mock", () => ({
+  status: 200,
+  body: {
+    config: CONFIG,
+    accounts: USERS.map(({ username, password, role, full_name }) => ({
+      username,
+      password,
+      role,
+      full_name,
+    })),
+    sessions: [...sessions.values()].filter((s) => !s.revoked).length,
+    devices: [...devices.entries()].map(([token, d]) => ({ token, ...d, session_token: undefined })),
+    endpoints: {
+      "POST /__mock/scan": '{ "student_id": 101, "event": "checkin" | "checkout" }',
+      "POST /__mock/correct": '{ "student_id": 101, "date": "YYYY-MM-DD", "status": "izin" }',
+      "POST /__mock/revoke-all": "cabut semua sesi (uji 401)",
+    },
+  },
+}));
+
+route("POST", "/__mock/scan", ({ body }) => {
+  const student = findUser(Number(body?.student_id));
+  if (!student || student.role !== "student") {
+    return { status: 400, body: { message: "student_id tidak dikenal." } };
+  }
+  const event = body.event === "checkout" ? "checkout" : "checkin";
+  const now = jakartaNow();
+  const current = attendanceFor(student.id, now.date);
+  const key = `${student.id}:${now.date}`;
+
+  let item;
+  if (event === "checkin") {
+    const late = Math.max(0, now.minutes - CHECKIN_LIMIT);
+    item = {
+      ...current,
+      status: late > 0 ? "terlambat" : "hadir",
+      late_minutes: late,
+      checkin_at: toIso(now.date, now.minutes),
+      checkout_at: null,
+      note: null,
+    };
+  } else {
+    if (!current.checkin_at) return { status: 409, body: { message: "Siswa belum scan datang hari ini." } };
+    item = { ...current, checkout_at: toIso(now.date, now.minutes) };
+  }
+  overrides.set(key, item);
+  const sent = notifyAttendance(student, event, item, { refKey: `rfid:${Date.now()}` });
+  return { status: 200, body: { attendance: item, notifications: sent.length } };
+});
+
+route("POST", "/__mock/correct", ({ body }) => {
+  const student = findUser(Number(body?.student_id));
+  const date = String(body?.date || "");
+  const status = String(body?.status || "");
+  if (!student || student.role !== "student" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !status) {
+    return { status: 400, body: { message: "Butuh student_id, date (YYYY-MM-DD), status." } };
+  }
+  const item = { ...attendanceFor(student.id, date), status, note: body.note ?? null };
+  if (!["hadir", "terlambat"].includes(status)) {
+    Object.assign(item, { checkin_at: null, checkout_at: null, late_minutes: 0 });
+  }
+  overrides.set(`${student.id}:${date}`, item);
+  const label = status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
+  const refKey = `manual:${Date.now()}`;
+  let sent = 0;
+  for (const recipient of [student, ...parentsOf(student.id)]) {
+    const self = recipient.id === student.id;
+    const name = self ? "kamu" : student.full_name.split(" ")[0];
+    const created = pushNotification(recipient.id, {
+      category: "attendance_update",
+      refKey: `${refKey}:${recipient.id}`,
+      title: `Absensi ${name} diperbarui`,
+      body: `${shortDate(date)} · ${label}`,
+      data: { type: "attendance", event: "update", student_id: student.id, date },
+    });
+    if (created) sent += 1;
+  }
+  return { status: 200, body: { attendance: item, notifications: sent } };
+});
+
+route("POST", "/__mock/revoke-all", () => {
+  for (const session of sessions.values()) session.revoked = true;
+  return { status: 200, body: { message: "Semua sesi dicabut." } };
+});
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+const readBody = (req) =>
+  new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      if (!raw) return resolve(null);
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve(undefined);
+      }
+    });
+  });
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const started = Date.now();
+
+  const send = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(body));
+    const who = req.headers["x-client"] ? ` [${req.headers["x-client"]} ${req.headers["x-app-version"] || "?"}]` : "";
+    console.log(`${req.method} ${url.pathname}${url.search} → ${status} (${Date.now() - started} ms)${who}`);
+  };
+
+  if (req.method === "GET" && url.pathname === SCHOOL.logo_url) {
+    res.writeHead(200, { "Content-Type": "image/png" });
+    fs.createReadStream(LOGO_PATH).pipe(res);
+    return;
+  }
+
+  const match = routes
+    .map((r) => ({ r, m: r.method === req.method && r.regex.exec(url.pathname) }))
+    .find(({ m }) => m);
+  if (!match) return send(404, { message: "Endpoint tidak ditemukan." });
+
+  const body = await readBody(req);
+  if (body === undefined) return send(400, { message: "Body JSON tidak valid." });
+
+  if (!url.pathname.startsWith("/__mock")) await sleep(DELAY_MS);
+
+  const params = Object.fromEntries(match.r.keys.map((k, i) => [k, match.m[i + 1]]));
+  try {
+    const result = match.r.handler({ req, body, params, query: url.searchParams });
+    send(result.status, result.body);
+  } catch (error) {
+    console.error(error);
+    send(500, { message: "Internal Server Error" });
+  }
+});
+
+seedNotifications();
+
+server.listen(PORT, "0.0.0.0", () => {
+  const lan = Object.values(os.networkInterfaces())
+    .flat()
+    .filter((i) => i && i.family === "IPv4" && !i.internal)
+    .map((i) => `${i.address}:${PORT}`);
+  console.log(`Mock API EduCore berjalan di port ${PORT} (delay ${DELAY_MS} ms)`);
+  console.log(`Domain untuk aplikasi (build development): ${lan.join(", ") || `localhost:${PORT}`}`);
+  console.log("Emulator Android: 10.0.2.2:" + PORT);
+  console.log(`Akun: siswa/siswa123 · ortu/ortu123 (2 anak) · ortu1/ortu123 · guru/guru123`);
+  console.log(`Simulasi: GET http://localhost:${PORT}/__mock`);
+});

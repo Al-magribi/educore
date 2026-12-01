@@ -1,5 +1,3 @@
-import Placeholder from "../../ui/Placeholder";
+import HomeScreen from "../../features/home/HomeScreen";
 
-export default function HomeScreen() {
-  return <Placeholder title="Beranda" note="RANCANGAN.md §3.3" />;
-}
+export default HomeScreen;

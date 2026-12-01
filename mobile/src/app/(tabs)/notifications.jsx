@@ -1,5 +1,3 @@
-import Placeholder from "../../ui/Placeholder";
+import NotificationsScreen from "../../features/notifications/NotificationsScreen";
 
-export default function NotificationsScreen() {
-  return <Placeholder title="Notifikasi" note="RANCANGAN.md §3.3" />;
-}
+export default NotificationsScreen;

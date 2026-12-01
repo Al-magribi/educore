@@ -1,5 +1,3 @@
-import Placeholder from "../../ui/Placeholder";
+import LoginScreen from "../../features/auth/LoginScreen";
 
-export default function LoginScreen() {
-  return <Placeholder title="Masuk" note="RANCANGAN.md §3.2" />;
-}
+export default LoginScreen;

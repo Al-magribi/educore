@@ -1,5 +1,3 @@
-import Placeholder from "../../ui/Placeholder";
+import AccountScreen from "../../features/account/AccountScreen";
 
-export default function AccountScreen() {
-  return <Placeholder title="Akun" note="RANCANGAN.md §3.3" />;
-}
+export default AccountScreen;

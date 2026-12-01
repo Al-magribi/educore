@@ -1,6 +1,6 @@
 # Rancangan Aplikasi Android EduCore (Siswa & Orang Tua)
 
-Status: **rancangan v1 + boilerplate** (Expo SDK 58, layar masih placeholder). Aturan kerja harian ada di [../CLAUDE.md](../CLAUDE.md).
+Status: **rancangan v1**. Aplikasi: fondasi (Fase 1) dan layar siswa & orang tua ke mock API (Fase 3) selesai; server `main` (Fase 2, langkah 1–7 di §7), `feature/lms` (Fase 4, langkah 8–9), dan push di aplikasi (Fase 5, `src/push/`) sudah di-commit. Ganti kata sandi/nonaktifkan akun mencabut sesi lewat trigger `trg_u_users_mobile_revoke` di `u_users`. Push sungguhan butuh `eas init` (projectId) + development build, lalu diuji ke server staging. Aturan kerja harian ada di [../CLAUDE.md](../CLAUDE.md).
 
 ## 1. Ringkasan keputusan
 
@@ -27,7 +27,7 @@ Status: **rancangan v1 + boilerplate** (Expo SDK 58, layar masih placeholder). A
  HP siswa / orang tua                     Server sekolah A (product/cbt-db-lms-finance[-tahfiz])
 ┌──────────────────────┐   HTTPS + Bearer  ┌───────────────────────────────────────────┐
 │ EduCore (Expo RN)    │ ────────────────▶ │ /api/mobile/app-info   (main)             │
-│  - domain tersimpan  │                   │ /api/auth/login|load-user|logout (main)   │
+│  - domain tersimpan  │                   │ /api/auth/signin|load-user|logout (main)  │
 │  - token (SecureStore)│                  │ /api/mobile/devices, /notifications (main)│
 │  - Expo push token   │                   │ /api/lms/mobile/home|attendance (lms)     │
 └──────────▲───────────┘                   │                                           │
@@ -74,7 +74,7 @@ Pesan kegagalan (Bahasa Indonesia, dengan langkah berikutnya):
 ### 3.2 Login
 
 - Menampilkan logo dan nama sekolah, field **Username** dan **Kata sandi**, serta tautan "Ganti sekolah".
-- Request `POST /api/auth/login` dengan header `X-Client: educore-mobile`. Body sama dengan web (`username`, `password`).
+- Request `POST /api/auth/signin` (endpoint login yang sudah dipakai web; tidak ada `/api/auth/login`) dengan header `X-Client: educore-mobile`. Body sama dengan web (`username`, `password`). Respons: `{ message, user, token }`.
 - Role yang diterima hanya `student` dan `parent`. Role lain langsung di-logout dengan pesan: "Aplikasi ini untuk siswa dan orang tua. Guru dan staf silakan memakai website sekolah."
 - Setelah login: minta izin notifikasi (Android 13+), daftarkan perangkat, lalu buka Beranda.
 
@@ -118,13 +118,14 @@ Aturan: aplikasi **hanya** memanggil `/api/mobile/*`, `/api/auth/*`, dan `/api/<
 - `school` diambil dari tabel `configurations` (kategori `app`), sumber yang sama dengan halaman web.
 - `domains` = router opsional yang berhasil dimuat di `registerApiRoutes.js`. Server tidak perlu env tambahan.
 - `mobile.enabled` = `domains` memuat `lms` dan `finance`, dan tidak dimatikan lewat env `MOBILE_APP_ENABLED=false`.
-- `mobile.features` dipakai aplikasi untuk menyembunyikan fitur yang belum ada di server sekolah itu, karena tiap sekolah bisa memakai versi server yang berbeda.
+- `mobile.features` dipakai aplikasi untuk menyembunyikan fitur yang belum ada di server sekolah itu, karena tiap sekolah bisa memakai versi server yang berbeda. Isinya gabungan `export default [...]` dari `server/router/<domain>/mobile/features.js` tiap domain yang terpasang (lms: `["attendance_push"]`).
+- `mobile.enabled` juga `false` selama patch `database/patches/20261201_mobile_app.sql` belum dijalankan. `min_app_version` dari env `MOBILE_MIN_APP_VERSION` (bawaan `1.0.0`).
 
 ### 4.2 Auth (milik `main`, kecuali `authorize.js`)
 
 | Endpoint | Perubahan |
 |---|---|
-| `POST /api/auth/login` | Bila header `X-Client: educore-mobile`: tambahkan `token` di body respons (cookie tetap di-set seperti biasa) |
+| `POST /api/auth/signin` | Bila header `X-Client: educore-mobile`: tambahkan `token` di body respons `{ message, user, token }` (cookie tetap di-set seperti biasa; aplikasi mengirim `credentials: "omit"` dan hanya memakai Bearer) |
 | `GET /api/auth/load-user` | Tidak berubah, otomatis jalan setelah `authorize` menerima Bearer |
 | `POST /api/auth/logout` | Baca token dari cookie **atau** `Authorization: Bearer` untuk log |
 | `server/middleware/authorize.js` (**milik `feature/lms`**) | `token = req.cookies.token \|\| bearer(req)`. Bila JWT punya `sid`: tolak (401) jika sesi di `u_mobile_sessions` dicabut, lalu perbarui `last_seen_at` paling sering 1x/jam |
@@ -152,7 +153,26 @@ Token 90 hari yang bocor berlaku lama. Karena itu token hanya disimpan di `expo-
 | `GET /api/mobile/notifications?cursor=&limit=20` | Riwayat notifikasi user, terbaru dulu, plus `unread_count` |
 | `POST /api/mobile/notifications/read` | Body `{ ids: [...] }` atau `{ all: true }` |
 
-Semua endpoint di atas memakai `authorize("student", "parent")`.
+Semua endpoint di atas hanya menerima token sesi aplikasi (JWT dengan `sid`) milik siswa/orang tua aktif. Pemeriksaannya ada di `server/router/mobile/sessions.js` (`requireMobileUser`), bukan di `authorize.js`, sehingga `/api/mobile/*` sudah berjalan sebelum langkah 8 di `feature/lms`. Token web (tanpa `sid`) dibalas 403.
+
+Ganti kata sandi dan nonaktifkan akun mencabut sesi lewat trigger `trg_u_users_mobile_revoke` di `u_users`, sehingga berlaku dari halaman mana pun (pusat, akademik, lms, impor). Login aplikasi untuk role selain siswa/orang tua langsung ditolak 403 tanpa menerbitkan token.
+
+Bentuk respons `GET /api/mobile/notifications` (dipakai mock dan aplikasi; `cursor` = `id` terakhir halaman sebelumnya):
+
+```json
+{
+  "items": [
+    { "id": 62, "category": "attendance_checkin", "title": "Ahmad tiba terlambat",
+      "body": "Masuk 07.21 · Terlambat 21 menit",
+      "data": { "type": "attendance", "event": "checkin", "student_id": 101, "date": "2026-12-01", "notification_id": 62 },
+      "created_at": "2026-12-01T00:21:00.000Z", "read_at": null }
+  ],
+  "next_cursor": 58,
+  "unread_count": 5
+}
+```
+
+`POST /api/mobile/notifications/read` membalas `{ "updated": 5, "unread_count": 0 }`.
 
 ### 4.4 Data absensi (milik `feature/lms`)
 
@@ -170,7 +190,29 @@ Contoh item absensi:
   "status": "hadir", "late_minutes": 0, "note": null }
 ```
 
-`status`: `hadir` · `terlambat` · `izin` · `sakit` · `alpa` · `libur` · `belum_absen`, mengikuti status yang sudah dihitung `rfidDailyAttendance`.
+`status`: `hadir` · `terlambat` · `izin` · `sakit` · `alpa` · `libur` · `belum_absen`, mengikuti status yang sudah dihitung `rfidDailyAttendance`. Status lain yang mungkin ditambahkan server nanti tetap ditampilkan aplikasi sebagai label netral.
+
+Bentuk respons (dipakai mock dan aplikasi):
+
+```jsonc
+// GET /api/lms/mobile/home — siswa
+{ "role": "student", "date": "2026-12-01",
+  "student": { "id": 101, "full_name": "Ahmad Fauzi", "nis": "2024001", "class_name": "XI IPA 1", "gender": "L", "img_url": null },
+  "today": { /* item absensi */ },
+  "month": "2026-12",
+  "month_summary": { "hadir": 19, "terlambat": 1, "izin": 0, "sakit": 0, "alpa": 1, "libur": 9, "belum_absen": 0, "school_days": 21 } }
+
+// GET /api/lms/mobile/home — orang tua
+{ "role": "parent", "date": "2026-12-01",
+  "children": [ { "student": { /* sama dengan di atas */ }, "today": { /* item absensi */ } } ] }
+
+// GET /api/lms/mobile/attendance?student_id=101&month=2026-11
+{ "student": { /* ... */ }, "month": "2026-11",
+  "items": [ /* item absensi, terbaru dulu, hanya sampai hari ini */ ],
+  "summary": { /* sama dengan month_summary */ } }
+```
+
+Error: `400` bila `month` bukan `YYYY-MM` atau orang tua tidak mengirim `student_id`; `403` bila anak bukan miliknya.
 
 ## 5. Notifikasi absensi datang & pulang
 
@@ -197,6 +239,7 @@ Contoh item absensi:
 - Android channel `absensi` ("Absensi datang & pulang"), importance HIGH.
 - `ref_key` = `rfid:<scan_log_id>:<user_id>`, sehingga scan ganda tidak mengirim dua kali.
 - Mengikuti hari libur dan kebijakan absensi yang sama dengan Telegram: tidak ada notifikasi bila scan ditolak/diabaikan.
+- Implementasi (`server/router/lms/mobile/notify.js`): route scan hanya memasukkan job pg-boss `lms.mobile_attendance_notify` (mulai 3 detik kemudian). Worker membaca `daily_attendance` setelah commit dan hanya mengirim bila scan itu menjadi `first_gate_scan_id` (datang) atau `last_gate_scan_id` (pulang), sehingga scan ulang dan transaksi batal tidak mengirim apa-apa.
 
 ### 5.3 Koreksi absensi oleh sekolah
 
@@ -208,15 +251,16 @@ Perubahan absensi harian dari web juga dikirim ke siswa dan orang tua: input man
 | Jam datang/pulang dikoreksi | `Absensi Ahmad diperbarui` | `Jumat, 28 November · Masuk 06.52, Pulang 15.05` |
 | Data absensi dihapus | `Absensi Ahmad dihapus` | `Jumat, 28 November · Hubungi sekolah bila ada pertanyaan` |
 
-- Kategori `attendance_update`, `ref_key` = `manual:<adjustment_id>:<user_id>`.
+- Kategori `attendance_update`. `attendance_manual_adjustment` belum dipakai server, jadi `ref_key` = `update:<attendance_id>:<updated_at>:<user_id>` untuk koreksi/input manual dan `delete:<attendance_id,...>:<user_id>` untuk hapus. Worker membandingkan data sesudah commit dengan nilai sebelum diubah; perubahan yang hanya menyentuh catatan tidak dikirim.
+- Pemicu terpasang di `PUT/DELETE /attendance/reports/daily/:id`, `POST /attendance/reports/daily/bulk-delete`, dan input/ubah/hapus absensi kelas (`/attendance/class/records`). Hapus log scan (`/attendance/reports/scan-logs/*`) dan job auto-absen tidak mengirim notifikasi.
 - Dikirim **setelah transaksi commit** agar notifikasi tidak terkirim untuk perubahan yang gagal disimpan.
-- Hapus massal (`bulk-delete`) dan impor tidak mengirim notifikasi satu per satu: maksimal 1 notifikasi per siswa per tanggal dalam 5 menit (dedup di job pg-boss). Tujuannya agar orang tua tidak dibanjiri pesan saat admin merapikan data.
+- Hapus massal (`bulk-delete`) dan impor tidak mengirim notifikasi satu per satu: hapus massal dikirim sebagai satu notifikasi per siswa ("3 hari · …"), dan koreksi berulang dibatasi 1 push per siswa per tanggal dalam 5 menit (`singletonKey` pg-boss; inbox tetap mencatat semuanya). Tujuannya agar orang tua tidak dibanjiri pesan saat admin merapikan data.
 - Absensi per mata pelajaran (`/attendance/submit` oleh guru) **tidak** termasuk v1. Hanya absensi harian datang/pulang.
 - Nama petugas yang mengubah tidak ditampilkan, cukup "sekolah".
 
 ### 5.4 Pengaturan
 
-v1: satu saklar di konfigurasi absensi LMS (`attendance_feature_setting`), yaitu "Kirim notifikasi aplikasi", default **aktif**. Pengguna bisa mematikan notifikasi dari pengaturan Android (per channel).
+v1: satu saklar di konfigurasi absensi LMS (`attendance_feature_setting`, `feature_code = 'mobile_push'`), yaitu "Kirim Notifikasi Aplikasi", default **aktif** (tidak ada baris = aktif). CHECK `feature_code` di database lama diperluas otomatis saat saklar disimpan. Pengguna bisa mematikan notifikasi dari pengaturan Android (per channel).
 
 ## 6. Data baru
 
@@ -311,11 +355,11 @@ mobile/
 │   │   ├── (auth)/login.jsx
 │   │   └── (tabs)/_layout.jsx, home.jsx, attendance.jsx, notifications.jsx, account.jsx
 │   ├── api/                 # RTK Query: baseQuery dinamis (domain + Bearer), endpoint per domain
-│   ├── features/            # school, auth, attendance, notifications (slice + hooks + komponen layar)
+│   ├── features/            # school, auth, home, attendance, notifications, account, app (slice + api + hooks + layar)
 │   ├── push/                # registrasi token, handler tap, channel Android
 │   ├── storage/             # SecureStore (token), AsyncStorage (domain, info sekolah)
 │   ├── theme/               # tokens.js (palet, spacing, radius, tipografi)
-│   ├── ui/                  # Screen, Card, Button, TextField, StatusBadge, EmptyState, ErrorState, Skeleton
+│   ├── ui/                  # komponen bersama (lihat ../CLAUDE.md §4) + icons.js (ikon lucide per file)
 │   └── utils/               # normalizeDomain, format tanggal id-ID (Asia/Jakarta), versi
 └── assets/                  # ikon aplikasi, splash, ikon notifikasi (monokrom)
 ```

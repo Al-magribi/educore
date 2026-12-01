@@ -1,5 +1,3 @@
-import Placeholder from "../../ui/Placeholder";
+import SchoolScreen from "../../features/school/SchoolScreen";
 
-export default function SchoolScreen() {
-  return <Placeholder title="Masukkan domain sekolah" note="RANCANGAN.md §3.1" />;
-}
+export default SchoolScreen;

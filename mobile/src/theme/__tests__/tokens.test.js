@@ -30,6 +30,18 @@ const PAIRS = [
   ["successText", "successSoft"],
   ["warningText", "warningSoft"],
   ["dangerText", "dangerSoft"],
+  // src/ui: teks error di TextField/Button danger, judul & link di latar layar
+  ["dangerText", "surface"],
+  ["dangerText", "bg"],
+  ["primary", "bg"],
+  ["navy", "bg"],
+  ["navy", "surface"],
+  ["text", "surface"],
+  // AttendanceSummary (angka per status di latar bg), badge tab, ikon notifikasi
+  ["successText", "bg"],
+  ["warningText", "bg"],
+  ["muted", "surface"],
+  ["onDark", "danger"],
 ];
 
 describe("kontras token", () => {

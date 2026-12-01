@@ -15,6 +15,7 @@ npm start            # Expo Go (cukup untuk layar biasa)
 npm test
 npm run lint
 npm run doctor       # cek kecocokan dependency dengan SDK
+npm run mock         # mock API server sekolah di port 4000 (lihat mock/README.md)
 ```
 
 Notifikasi push dan `expo-secure-store` butuh **development build**, tidak bisa diuji penuh di Expo Go:

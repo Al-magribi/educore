@@ -10,12 +10,27 @@
     "lint": "expo lint",
     "test": "jest",
     "doctor": "npx expo-doctor",
+    "mock": "node mock/server.js",
     "build:dev": "npx eas-cli@latest build --profile development --platform android",
     "build:preview": "npx eas-cli@latest build --profile preview --platform android",
     "build:prod": "npx eas-cli@latest build --profile production --platform android"
   },
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "testTimeout": 15000,
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@reduxjs/toolkit|immer|redux|react-redux|reselect|lucide-react-native))",
+      "/node_modules/react-native-reanimated/plugin/",
+      "/node_modules/@react-native/babel-preset/"
+    ],
+    "moduleNameMapper": {
+      "^lucide-react-native$": "<rootDir>/node_modules/lucide-react-native/dist/cjs/lucide-react-native.js",
+      "^lucide-react-native/icons/(.*)$": "<rootDir>/node_modules/lucide-react-native/dist/cjs/icons/$1.js"
+    },
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/mock/"
+    ]
   },
   "dependencies": {
     "@expo-google-fonts/open-sans": "^0.4.2",
