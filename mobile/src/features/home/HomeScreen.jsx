@@ -16,13 +16,14 @@ import {
   Screen,
   ScreenHeader,
   Skeleton,
+  displayName,
 } from "../../ui";
 import { useChildren } from "../attendance/useChildren";
 import { selectUser } from "../auth/sessionSlice";
 import PushPermissionCard from "../notifications/PushPermissionCard";
 import { selectSchool } from "../school/schoolSlice";
 
-const firstName = (name) => String(name ?? "").trim().split(/\s+/)[0];
+const firstName = (name) => displayName(name).split(/\s+/)[0];
 
 export default function HomeScreen() {
   const user = useSelector(selectUser);
@@ -50,8 +51,8 @@ export default function HomeScreen() {
   } else if (isParent && children.length === 0) {
     content = (
       <EmptyState
-        title="Belum ada anak yang terhubung"
-        message="Hubungi sekolah untuk menghubungkan data anak ke akun ini."
+        title="Belum ada anak di tahun ajaran ini"
+        message="Anak yang terhubung ke akun ini belum terdaftar di kelas pada tahun ajaran aktif. Hubungi sekolah bila ini keliru."
       />
     );
   } else if (isParent) {
@@ -59,7 +60,7 @@ export default function HomeScreen() {
     content = (
       <>
         <ChildSwitcher students={students} selectedId={selected?.id} onSelect={select} />
-        <AttendanceTodayCard item={today} title={selected?.full_name} />
+        <AttendanceTodayCard item={today} title={displayName(selected?.full_name)} />
         <Button
           title={`Lihat riwayat absensi ${firstName(selected?.full_name)}`}
           variant="secondary"

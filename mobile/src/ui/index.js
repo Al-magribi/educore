@@ -4,7 +4,7 @@ export { default as AttendanceSummary, attendanceRate } from "./AttendanceSummar
 export { default as AttendanceTodayCard, describeAttendance } from "./AttendanceTodayCard";
 export { default as Button } from "./Button";
 export { default as Card } from "./Card";
-export { default as ChildSwitcher } from "./ChildSwitcher";
+export { default as ChildSwitcher, displayName, initialsOf } from "./ChildSwitcher";
 export { default as InlineAlert } from "./InlineAlert";
 export { default as OfflineBanner } from "./OfflineBanner";
 export { default as SchoolLogo } from "./SchoolLogo";

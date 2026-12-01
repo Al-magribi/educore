@@ -8,6 +8,7 @@ import { colors, spacing } from "../../theme/tokens";
 import {
   AttendanceSummary,
   ChildSwitcher,
+  displayName,
   EmptyState,
   ErrorState,
   OfflineBanner,
@@ -90,7 +91,7 @@ export default function AttendanceScreen({ focus }) {
     <View style={styles.header}>
       <ScreenHeader
         title="Absensi"
-        subtitle={isParent && selected ? selected.full_name : undefined}
+        subtitle={isParent && selected ? displayName(selected.full_name) : undefined}
       />
       <ChildSwitcher students={students} selectedId={selected?.id} onSelect={changeChild} />
       <MonthSwitcher month={month} onChange={changeMonth} />
@@ -112,8 +113,8 @@ export default function AttendanceScreen({ focus }) {
   } else if (isParent && students.length === 0) {
     empty = (
       <EmptyState
-        title="Belum ada anak yang terhubung"
-        message="Hubungi sekolah untuk menghubungkan data anak ke akun ini."
+        title="Belum ada anak di tahun ajaran ini"
+        message="Anak yang terhubung ke akun ini belum terdaftar di kelas pada tahun ajaran aktif. Hubungi sekolah bila ini keliru."
       />
     );
   } else {

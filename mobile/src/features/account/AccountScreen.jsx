@@ -14,6 +14,7 @@ import {
   Screen,
   ScreenHeader,
   SkeletonBlock,
+  displayName,
 } from "../../ui";
 import { APP_VERSION } from "../../utils/appConfig";
 import { useChildren } from "../attendance/useChildren";
@@ -97,7 +98,7 @@ export default function AccountScreen() {
           {user ? (
             <>
               <AppText variant="heading" numberOfLines={2}>
-                {user.full_name}
+                {displayName(user.full_name)}
               </AppText>
               <AppText variant="body" tone="muted">
                 {roleLabel(user.role)}
@@ -126,13 +127,13 @@ export default function AccountScreen() {
         <Card style={styles.section}>
           <AppText variant="heading">Anak terhubung</AppText>
           {students.length === 0 ? (
-            <AppText tone="muted">Belum ada anak yang terhubung. Hubungi sekolah.</AppText>
+            <AppText tone="muted">Belum ada anak yang terdaftar di tahun ajaran ini. Hubungi sekolah bila ini keliru.</AppText>
           ) : (
             students.map((s) => (
               <InfoLine
                 key={s.id}
                 label={[s.nis && `NIS ${s.nis}`, s.class_name].filter(Boolean).join(" · ")}
-                value={s.full_name}
+                value={displayName(s.full_name)}
               />
             ))
           )}

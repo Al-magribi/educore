@@ -9,6 +9,7 @@ import {
   AppText,
   Card,
   ChildSwitcher,
+  displayName,
   EmptyState,
   ErrorState,
   InlineAlert,
@@ -98,8 +99,8 @@ export default function BillsScreen() {
   } else if (students.length === 0) {
     body = (
       <EmptyState
-        title="Belum ada anak yang terhubung"
-        message="Hubungi sekolah untuk menghubungkan data anak ke akun ini."
+        title="Belum ada anak di tahun ajaran ini"
+        message="Anak yang terhubung ke akun ini belum terdaftar di kelas pada tahun ajaran aktif. Hubungi sekolah bila ini keliru."
       />
     );
   } else if (error) {
@@ -151,9 +152,9 @@ export default function BillsScreen() {
       refreshing={isFetching && Boolean(data)}
     >
       <ChildSwitcher students={students} selectedId={selected?.id} onSelect={select} />
-      {selected && students.length > 0 ? (
+      {selected && students.length === 1 ? (
         <AppText variant="body" tone="muted">
-          {selected.full_name}
+          {displayName(selected.full_name)}
         </AppText>
       ) : null}
       {body}

@@ -183,7 +183,13 @@ describe("alur aplikasi terhadap mock server", () => {
 
     const home = await run(store, homeApi.endpoints.getHome).unwrap();
     expect(home.role).toBe("parent");
+    // Anak 104 sudah lulus (tidak di kelas periode aktif): disembunyikan & ditolak.
     expect(home.children.map((c) => c.student.id)).toEqual([101, 102]);
+    const alumni = await run(store, attendanceApi.endpoints.getAttendance, {
+      studentId: 104,
+      month: "2026-11",
+    });
+    expect(alumni.error).toMatchObject({ status: 403 });
 
     const attendance = await run(store, attendanceApi.endpoints.getAttendance, {
       studentId: 102,

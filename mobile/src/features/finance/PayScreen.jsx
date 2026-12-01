@@ -19,6 +19,7 @@ import {
   Screen,
   Skeleton,
   TextField,
+  displayName,
 } from "../../ui";
 import { ExternalLink, ImagePlus, Landmark } from "../../ui/icons";
 import { useChildren } from "../attendance/useChildren";
@@ -143,7 +144,7 @@ export default function PayScreen({ studentId, itemKey }) {
   const bank = banks.find((account) => account.id === bankId) ?? (banks.length === 1 ? banks[0] : null);
   const isTransfer = mode === "bank_transfer";
   const ready = !amountError && (!isTransfer || (bank && proof));
-  const childName = child?.full_name ?? data.student?.full_name ?? "";
+  const childName = displayName(child?.full_name ?? data.student?.full_name ?? "");
 
   const pickProof = async () => {
     setSubmitError(null);

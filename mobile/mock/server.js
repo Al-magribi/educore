@@ -73,6 +73,19 @@ const USERS = [
     nis: "2024003",
     class_name: "XII IPA 2",
   },
+  {
+    // Sudah lulus: tidak terdaftar di kelas periode aktif, jadi disembunyikan
+    // dari akun orang tua (GET /home) dan datanya ditolak (403).
+    id: 104,
+    username: "alumni",
+    password: "siswa123",
+    role: "student",
+    full_name: "Fajar Ramadhan",
+    gender: "L",
+    nis: "2021007",
+    class_name: null,
+    active_periode: false,
+  },
   // 1 akun orang tua bisa banyak anak; 1 siswa hanya milik 1 akun (u_parent_students).
   {
     id: 201,
@@ -81,7 +94,7 @@ const USERS = [
     role: "parent",
     full_name: "Budi Santoso",
     gender: "L",
-    children: [101, 102],
+    children: [101, 102, 104],
   },
   {
     id: 202,
@@ -103,6 +116,9 @@ const USERS = [
 ];
 
 const findUser = (id) => USERS.find((u) => u.id === id);
+// Anak yang terdaftar di kelas periode aktif (sama dengan childIdsOf di server).
+const activeChildren = (parent) =>
+  (parent.children ?? []).filter((id) => findUser(id)?.active_periode !== false);
 const parentsOf = (studentId) =>
   USERS.filter((u) => u.role === "parent" && u.children.includes(studentId));
 
@@ -319,7 +335,8 @@ function notifyAttendance(student, event, item, { refKey, read = false } = {}) {
 // Riwayat 7 hari terakhir agar inbox tidak kosong saat pertama dibuka.
 function seedNotifications() {
   const today = jakartaNow().date;
-  const students = USERS.filter((u) => u.role === "student");
+  // Siswa yang sudah tidak aktif tidak lagi scan di gerbang.
+  const students = USERS.filter((u) => u.role === "student" && u.active_periode !== false);
   const events = [];
   for (let back = 7; back >= 0; back -= 1) {
     const date = addDays(today, -back);
@@ -532,7 +549,7 @@ route("GET", "/api/lms/mobile/home", ({ req }) => {
     body: {
       role: "parent",
       date: now.date,
-      children: auth.user.children.map((id) => ({
+      children: activeChildren(auth.user).map((id) => ({
         student: studentSummary(findUser(id)),
         today: attendanceFor(id, now.date),
       })),
@@ -552,7 +569,7 @@ route("GET", "/api/lms/mobile/attendance", ({ req, query }) => {
   if (auth.user.role === "parent") {
     const requested = Number(query.get("student_id"));
     if (!requested) return { status: 400, body: { message: "student_id wajib diisi." } };
-    if (!auth.user.children.includes(requested)) {
+    if (!activeChildren(auth.user).includes(requested)) {
       return { status: 403, body: { message: "Anda tidak memiliki akses ke data siswa ini." } };
     }
     student = findUser(requested);
@@ -581,7 +598,7 @@ const MOCK_SUBJECTS = [
 function requireChild(auth, query) {
   const requested = Number(query.get("student_id"));
   if (!requested) return { error: { status: 400, body: { message: "student_id wajib diisi." } } };
-  if (!auth.user.children.includes(requested)) {
+  if (!activeChildren(auth.user).includes(requested)) {
     return {
       error: { status: 403, body: { message: "Anda tidak memiliki akses ke data siswa ini." } },
     };
