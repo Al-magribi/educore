@@ -6,7 +6,9 @@ import { Image, StyleSheet, View } from "react-native";
 import { colors, radius } from "../theme/tokens";
 
 export default function SchoolLogo({ uri, size = 56, style }) {
-  const [failed, setFailed] = useState(false);
+  // Gagal dimuat dicatat per URL: ganti sekolah → logo baru dicoba lagi.
+  const [failedUri, setFailedUri] = useState(null);
+  const failed = failedUri === uri;
   const box = { width: size, height: size, borderRadius: radius.md };
 
   if (!uri || failed) {
@@ -22,7 +24,7 @@ export default function SchoolLogo({ uri, size = 56, style }) {
       source={{ uri }}
       style={[styles.image, box, style]}
       resizeMode="contain"
-      onError={() => setFailed(true)}
+      onError={() => setFailedUri(uri)}
       accessibilityIgnoresInvertColors
       accessible={false}
     />

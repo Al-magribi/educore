@@ -21,6 +21,7 @@ import {
 import { useChildren } from "../attendance/useChildren";
 import { selectUser } from "../auth/sessionSlice";
 import PushPermissionCard from "../notifications/PushPermissionCard";
+import CurrentSchoolLogo from "../school/CurrentSchoolLogo";
 import { selectSchool } from "../school/schoolSlice";
 
 const firstName = (name) => displayName(name).split(/\s+/)[0];
@@ -33,7 +34,11 @@ export default function HomeScreen() {
 
   const name = firstName(user?.full_name ?? data?.student?.full_name);
   const header = (
-    <ScreenHeader title={name ? `Halo, ${name}` : "Beranda"} subtitle={school?.name ?? host} />
+    <ScreenHeader
+      title={name ? `Halo, ${name}` : "Beranda"}
+      subtitle={school?.name ?? host}
+      leading={<CurrentSchoolLogo size={48} />}
+    />
   );
 
   const openAttendance = () => router.navigate("/attendance");

@@ -1,10 +1,12 @@
 // Tab "Menu": daftar fitur selain absensi (Laporan Akademik, Poin, dst).
 import { router } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
+import { useSelector } from "react-redux";
 
 import { colors, radius, spacing, touchTarget } from "../../theme/tokens";
 import { AppText, Card, EmptyState, Screen, ScreenHeader } from "../../ui";
 import { ChevronRight } from "../../ui/icons";
+import CurrentSchoolLogo from "../school/CurrentSchoolLogo";
 import { useMenuItems } from "./useMenuItems";
 
 function MenuRow({ item }) {
@@ -35,10 +37,15 @@ function MenuRow({ item }) {
 
 export default function MenuScreen() {
   const items = useMenuItems();
+  const schoolName = useSelector((state) => state.school.school?.name);
 
   return (
     <Screen>
-      <ScreenHeader title="Menu" subtitle="Informasi lain dari sekolah" />
+      <ScreenHeader
+        title="Menu"
+        subtitle={schoolName ?? "Informasi lain dari sekolah"}
+        leading={<CurrentSchoolLogo size={48} />}
+      />
       {items.length === 0 ? (
         <EmptyState
           title="Belum ada menu tambahan"
