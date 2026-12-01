@@ -4,10 +4,21 @@ import {
   fetchTeacherAssignments,
   parseAssignmentToken,
 } from "../utils/staffAssignment.js";
+import {
+  SESSION_ENDED_MESSAGE,
+  checkMobileSession,
+} from "../router/mobile/sessions.js";
+
+// Web mengirim cookie; aplikasi mobile mengirim Authorization: Bearer.
+const readToken = (req) => {
+  if (req.cookies?.token) return req.cookies.token;
+  const match = String(req.get("authorization") || "").match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
+};
 
 export const authorize = (...allowedRolesOrLevels) => {
   return async (req, res, next) => {
-    const { token } = req.cookies;
+    const token = readToken(req);
     let client;
 
     try {
@@ -23,6 +34,18 @@ export const authorize = (...allowedRolesOrLevels) => {
 
       // 3. Ambil koneksi DB setelah token valid
       client = await pool.connect();
+
+      // Token aplikasi mobile membawa sid: tolak bila sesinya sudah dicabut
+      // (logout, ganti kata sandi, akun nonaktif) atau kedaluwarsa.
+      if (decode.sid) {
+        const sessionValid = await checkMobileSession(client, {
+          sid: decode.sid,
+          userId: decode.id,
+        });
+        if (!sessionValid) {
+          return res.status(401).json({ message: SESSION_ENDED_MESSAGE });
+        }
+      }
 
       // 3. Query ke u_users DAN JOIN ke u_admin untuk ambil level
       // Kita gunakan LEFT JOIN agar user non-admin tetap bisa login

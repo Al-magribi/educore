@@ -15,9 +15,13 @@ import journal from "./RouterJournal.js";
 import staffAssignment from "./RouterStaffAssignment.js";
 import teachingModule from "./RouterTeachingModule.js";
 import tu from "./RouterTu.js";
+import mobile from "./mobile/index.js";
 
 const RouterLms = Router();
 
+// Aplikasi Android siswa & orang tua: /api/lms/mobile/*. Dipasang lebih dulu
+// agar tidak tertangkap route berparameter di router lain.
+RouterLms.use("/mobile", mobile);
 RouterLms.use(lms);
 RouterLms.use(Attendance);
 RouterLms.use(AttendanceTelegram);

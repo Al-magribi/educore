@@ -32,6 +32,11 @@ export const FEATURE_META = {
     description:
       "Aktifkan absensi kegiatan ekstrakurikuler dari device khusus (policy per user/hari/jam).",
   },
+  mobile_push: {
+    title: "Kirim Notifikasi Aplikasi",
+    description:
+      "Kirim notifikasi ke aplikasi EduCore siswa & orang tua saat siswa tiba, pulang, atau absensinya dikoreksi sekolah.",
+  },
 };
 
 export const POLICY_TYPE_OPTIONS = [

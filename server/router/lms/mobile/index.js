@@ -1,0 +1,107 @@
+// /api/lms/mobile/* untuk aplikasi Android siswa & orang tua (milik feature/lms).
+// Kontrak: mobile/docs/RANCANGAN.md §4.4. Wajib kompatibel ke belakang: aplikasi
+// versi lama tetap dipakai, jadi field hanya boleh ditambah, tidak diubah/dihapus.
+import { Router } from "express";
+
+import { authorize } from "../../../middleware/authorize.js";
+import { withQuery } from "../../../utils/wrapper.js";
+import {
+  isValidMonth,
+  loadAttendanceItems,
+  loadMonthItems,
+  loadStudents,
+  publicStudent,
+  summarize,
+  todayJakarta,
+} from "./attendanceView.js";
+import { startMobileAttendanceNotifier } from "./notify.js";
+
+const router = Router();
+
+startMobileAttendanceNotifier();
+
+const childIdsOf = async (db, parentUserId) => {
+  const result = await db.query(
+    `SELECT student_id FROM public.u_parent_students WHERE parent_user_id = $1`,
+    [parentUserId],
+  );
+  return result.rows.map((row) => Number(row.student_id));
+};
+
+const todayItem = async (db, student, today) =>
+  (await loadAttendanceItems(db, { student, startDate: today, endDate: today }))[0];
+
+// GET /api/lms/mobile/home
+router.get(
+  "/home",
+  authorize("student", "parent"),
+  withQuery(async (req, res, db) => {
+    const today = todayJakarta();
+
+    if (req.user.role === "student") {
+      const [student] = await loadStudents(db, [req.user.id]);
+      if (!student) {
+        return res.status(404).json({ message: "Data siswa tidak ditemukan." });
+      }
+      const month = today.slice(0, 7);
+      const items = await loadMonthItems(db, { student, month });
+      return res.json({
+        role: "student",
+        date: today,
+        student: publicStudent(student),
+        today: items.find((item) => item.date === today) || (await todayItem(db, student, today)),
+        month,
+        month_summary: summarize(items),
+      });
+    }
+
+    const students = await loadStudents(db, await childIdsOf(db, req.user.id));
+    const children = await Promise.all(
+      students.map(async (student) => ({
+        student: publicStudent(student),
+        today: await todayItem(db, student, today),
+      })),
+    );
+    return res.json({ role: "parent", date: today, children });
+  }),
+);
+
+// GET /api/lms/mobile/attendance?student_id=&month=YYYY-MM
+router.get(
+  "/attendance",
+  authorize("student", "parent"),
+  withQuery(async (req, res, db) => {
+    const month = String(req.query.month || todayJakarta().slice(0, 7));
+    if (!isValidMonth(month)) {
+      return res.status(400).json({ message: "Format bulan harus YYYY-MM." });
+    }
+
+    let studentId = req.user.id; // siswa: student_id diabaikan
+    if (req.user.role === "parent") {
+      studentId = Number.parseInt(req.query.student_id, 10);
+      if (!Number.isInteger(studentId) || studentId <= 0) {
+        return res.status(400).json({ message: "student_id wajib diisi." });
+      }
+      if (!(await childIdsOf(db, req.user.id)).includes(studentId)) {
+        return res
+          .status(403)
+          .json({ message: "Anda tidak memiliki akses ke data siswa ini." });
+      }
+    }
+
+    const [student] = await loadStudents(db, [studentId]);
+    if (!student) {
+      return res.status(404).json({ message: "Data siswa tidak ditemukan." });
+    }
+
+    const items = await loadMonthItems(db, { student, month });
+    return res.json({
+      student: publicStudent(student),
+      month,
+      items,
+      summary: summarize(items),
+    });
+  }),
+);
+
+export default router;

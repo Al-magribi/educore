@@ -20,6 +20,11 @@ import {
   toJakartaTimestampSql,
   updateDailyAttendanceRecord,
 } from "./RouterAttendance.js";
+import {
+  queueAttendanceDelete,
+  queueAttendanceUpdate,
+  snapshotDailyAttendance,
+} from "./mobile/notify.js";
 
 const router = Router();
 
@@ -325,6 +330,8 @@ router.post(
       );
     }
 
+    queueAttendanceUpdate({ attendanceId: inserted.rows[0].id, before: null });
+
     return res.status(201).json({
       status: "success",
       message: "Data presensi berhasil ditambahkan.",
@@ -405,10 +412,12 @@ router.delete(
       );
     }
 
+    const snapshot = await snapshotDailyAttendance(client, [recordId]);
     await deleteDailyAttendanceCascade(client, {
       homebaseId: classInfo.homebase_id,
       attendanceId: recordId,
     });
+    queueAttendanceDelete(snapshot);
 
     return res.json({
       status: "success",

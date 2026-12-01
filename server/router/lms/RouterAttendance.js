@@ -41,6 +41,14 @@ import {
   EXCUSED_STATUS_SQL,
 } from "../../services/attendance/attendanceStatuses.js";
 import { notifyGateTelegramTap } from "../../services/telegram/notifyTeacherGate.js";
+import {
+  MOBILE_PUSH_FEATURE,
+  ensureMobilePushFeatureCode,
+  queueAttendanceDelete,
+  queueAttendanceUpdate,
+  queueGatePush,
+  snapshotDailyAttendance,
+} from "./mobile/notify.js";
 import pool from "../../config/connection.js";
 import {
   deleteDailyAttendanceCascade,
@@ -104,7 +112,10 @@ const ATTENDANCE_FEATURE_CODES = [
   "student_daily_attendance",
   "student_checkout_logging",
   "activity_attendance",
+  MOBILE_PUSH_FEATURE,
 ];
+// Fitur yang aktif bila belum pernah disimpan (tidak ada baris).
+const ATTENDANCE_FEATURES_ENABLED_BY_DEFAULT = new Set([MOBILE_PUSH_FEATURE]);
 
 const POLICY_TARGET_ROLES = new Set(["student", "teacher", "all", STAFF_TARGET_ROLE]);
 const POLICY_TYPES = new Set([
@@ -370,7 +381,11 @@ const getAttendanceFeatureRows = async (pool, homebaseId) => {
   const featureMap = Object.fromEntries(
     ATTENDANCE_FEATURE_CODES.map((featureCode) => [
       featureCode,
-      { feature_code: featureCode, is_enabled: false, notes: null },
+      {
+        feature_code: featureCode,
+        is_enabled: ATTENDANCE_FEATURES_ENABLED_BY_DEFAULT.has(featureCode),
+        notes: null,
+      },
     ]),
   );
 
@@ -1281,6 +1296,9 @@ router.put(
         status: "error",
         message: "items wajib diisi.",
       });
+    }
+    if (items.some((item) => item?.feature_code === MOBILE_PUSH_FEATURE)) {
+      await ensureMobilePushFeatureCode();
     }
 
     for (const rawItem of items) {
@@ -3212,6 +3230,12 @@ router.post(
         className: attendanceResult?.class_name || null,
         attendanceStatus: attendanceResult?.attendance_status || null,
       });
+      // Notifikasi aplikasi siswa & orang tua (dibaca worker setelah commit).
+      queueGatePush({
+        scanLogId,
+        attendanceId: attendanceResult?.attendance_id,
+        scanAction: resolvedScanAction,
+      });
     }
 
     return res.json({
@@ -4242,6 +4266,7 @@ export const updateDailyAttendanceRecord = async (
        id,
        user_id,
        attendance_date,
+       attendance_status,
        checkin_at,
        checkout_at
      FROM attendance.daily_attendance
@@ -4384,6 +4409,8 @@ export const updateDailyAttendanceRecord = async (
     ],
   );
 
+  queueAttendanceUpdate({ attendanceId: recordId, before: existing });
+
   return res.json({
     status: "success",
     message: "Data absensi berhasil diperbarui.",
@@ -4439,6 +4466,7 @@ router.delete(
       });
     }
 
+    const snapshot = await snapshotDailyAttendance(client, [recordId]);
     const deleted = await deleteDailyAttendanceCascade(client, {
       homebaseId: homebase_id,
       attendanceId: recordId,
@@ -4449,6 +4477,7 @@ router.delete(
         message: "Data absensi tidak ditemukan.",
       });
     }
+    queueAttendanceDelete(snapshot);
 
     return res.json({
       status: "success",
@@ -4478,10 +4507,12 @@ router.post(
       });
     }
 
+    const snapshot = await snapshotDailyAttendance(client, ids);
     const deleted = await deleteDailyAttendanceCascadeBulk(client, {
       homebaseId: homebase_id,
       attendanceIds: ids,
     });
+    queueAttendanceDelete(snapshot);
 
     return res.json({
       status: "success",

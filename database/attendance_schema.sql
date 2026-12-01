@@ -159,7 +159,8 @@ CREATE TABLE attendance_feature_setting(
                 'teacher_class_session_attendance',
                 'student_daily_attendance',
                 'student_checkout_logging',
-                'activity_attendance'
+                'activity_attendance',
+                'mobile_push'
             )
         )
 );
