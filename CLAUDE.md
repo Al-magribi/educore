@@ -76,6 +76,13 @@ Push ke `feature/x` otomatis menjalankan publish produk. Selama sync sebuah feat
 - **`Auto-resolving conflicts from feature/x`** di log: dua feature mengedit file yang sama. Compose memilih versi feature terakhir, dan file milik feature lain dipulihkan dari pemiliknya, jadi perubahan non-pemilik hilang. Pindahkan perubahan ke branch pemilik file.
 - **`check-undefined-identifiers` gagal**: ada pemanggilan yang import-nya hilang akibat merge. Perbaiki di branch pemilik file.
 
+### Aplikasi mobile (`feature/mobile`)
+
+- Aplikasi Android siswa & orang tua (React Native/Expo) ada di folder `mobile/`, dikerjakan **hanya** di branch `feature/mobile`. Aturan UI dan kodenya di `mobile/CLAUDE.md` (menggantikan §1–§8 untuk folder itu), rancangannya di `mobile/docs/RANCANGAN.md`.
+- `feature/mobile` tidak di-compose ke `release/*`/`product/*` dan tidak ikut sync otomatis. Satu aplikasi melayani semua sekolah lewat input domain; server yang didukung ditentukan `GET /api/mobile/app-info` (butuh domain `lms` + `finance`).
+- Endpoint untuk aplikasi ditulis di branch pemilik server, bukan di `feature/mobile`: `server/router/mobile/` + `server/services/push/` di `main`, data domain di `server/router/<domain>/mobile/` (`/api/<domain>/mobile/*`) di `feature/<domain>`. Endpoint mobile wajib kompatibel ke belakang karena aplikasi versi lama tetap dipakai.
+- Di `main`: jangan mengedit `mobile/`.
+
 ## 1. Stack UI
 
 - React 19 + Vite, **Ant Design v6** (`antd`), `@ant-design/plots` untuk grafik, `lucide-react` untuk ikon.
