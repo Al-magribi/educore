@@ -24,7 +24,7 @@ const CONFIG = {
   notEducore: env.MOCK_NOT_EDUCORE === "1",
   mobileEnabled: env.MOCK_MOBILE_ENABLED !== "false",
   minAppVersion: env.MOCK_MIN_APP_VERSION || "1.0.0",
-  features: (env.MOCK_FEATURES ?? "attendance_push")
+  features: (env.MOCK_FEATURES ?? "attendance_push,academic_report,student_points")
     .split(",")
     .map((f) => f.trim())
     .filter(Boolean),
@@ -557,6 +557,201 @@ route("GET", "/api/lms/mobile/attendance", ({ req, query }) => {
   return {
     status: 200,
     body: { student: studentSummary(student), month, items, summary: summarize(items) },
+  };
+});
+
+// ----- Laporan Akademik & Poin (orang tua) ---------------------------------
+
+const MOCK_SUBJECTS = [
+  "Matematika",
+  "Bahasa Indonesia",
+  "Bahasa Inggris",
+  "IPA",
+  "IPS",
+  "Pendidikan Agama Islam",
+  "PJOK",
+];
+
+/** Anak milik orang tua dari ?student_id=, atau respons error. */
+function requireChild(auth, query) {
+  const requested = Number(query.get("student_id"));
+  if (!requested) return { error: { status: 400, body: { message: "student_id wajib diisi." } } };
+  if (!auth.user.children.includes(requested)) {
+    return {
+      error: { status: 403, body: { message: "Anda tidak memiliki akses ke data siswa ini." } },
+    };
+  }
+  return { student: findUser(requested) };
+}
+
+const round2 = (value) => Math.round(value * 100) / 100;
+const averageOf = (values) => {
+  const list = values.filter((v) => v !== null);
+  return list.length ? round2(list.reduce((a, b) => a + b, 0) / list.length) : null;
+};
+
+function mockSubjectReport(studentId, index, month) {
+  const key = `${studentId}:${index}:${month}`;
+  const name = MOCK_SUBJECTS[index];
+  // Sebagian mapel belum diisi guru bulan itu.
+  if (seeded(`empty:${key}`) < 0.25) {
+    return {
+      id: index + 1,
+      name,
+      code: null,
+      attendance: { meetings: 0, percent: null, hadir: 0, sakit: 0, izin: 0, alpa: 0 },
+      attitude: { average: null, kinerja: null, kedisiplinan: null, keaktifan: null, percaya_diri: null, note: null },
+      formative: { average: null, entries: [] },
+      summative: { average: null, entries: [] },
+    };
+  }
+  const score = (salt) => 70 + Math.floor(seeded(`${salt}:${key}`) * 30);
+  const meetings = 4;
+  const alpa = seeded(`alpa:${key}`) < 0.2 ? 1 : 0;
+  const formative = [1, 2].map((n) => ({ chapter: `Bab ${n}`, type: "Tugas", score: score(`f${n}`) }));
+  const written = score("sw");
+  const skill = score("ss");
+  const attitude = {
+    kinerja: score("a1"),
+    kedisiplinan: score("a2"),
+    keaktifan: score("a3"),
+    percaya_diri: score("a4"),
+  };
+  return {
+    id: index + 1,
+    name,
+    code: null,
+    attendance: {
+      meetings,
+      percent: round2(((meetings - alpa) / meetings) * 100),
+      hadir: meetings - alpa,
+      sakit: 0,
+      izin: 0,
+      alpa,
+    },
+    attitude: {
+      average: averageOf(Object.values(attitude)),
+      ...attitude,
+      note: seeded(`note:${key}`) < 0.4 ? "Aktif bertanya di kelas, pertahankan." : null,
+    },
+    formative: { average: averageOf(formative.map((f) => f.score)), entries: formative },
+    summative: {
+      average: averageOf([written, skill]),
+      entries: [
+        { chapter: "Bab 1", type: "Ulangan", written, skill, final: averageOf([written, skill]) },
+      ],
+    },
+  };
+}
+
+route("GET", "/api/lms/mobile/academic-report", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+
+  const now = jakartaNow();
+  const raw = query.get("month");
+  let month;
+  if (raw === null || raw === "") {
+    const [, m, d] = now.date.split("-").map(Number);
+    month = ((m - (d < 10 ? 2 : 1) - 1 + 12) % 12) + 1;
+  } else {
+    month = Number.parseInt(raw, 10);
+    if (!(month >= 1 && month <= 12)) {
+      return { status: 400, body: { message: "Bulan tidak valid. Gunakan 1 sampai 12." } };
+    }
+  }
+
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const thisYear = Number(now.date.slice(0, 4));
+  const startYear = Number(now.date.slice(5, 7)) >= 7 ? thisYear : thisYear - 1;
+  const months = [
+    ...[7, 8, 9, 10, 11, 12].map((m) => ({ month: m, year: startYear, semester: 1 })),
+    ...[1, 2, 3, 4, 5, 6].map((m) => ({ month: m, year: startYear + 1, semester: 2 })),
+  ];
+  const current = months.find((item) => item.month === month);
+  const subjects = MOCK_SUBJECTS.map((_, index) => mockSubjectReport(student.id, index, month));
+  return {
+    status: 200,
+    body: {
+      student: studentSummary(student),
+      month,
+      semester: current.semester,
+      year: current.year,
+      periode_name: `${startYear}/${startYear + 1}`,
+      months,
+      summary: {
+        subjects: subjects.length,
+        attendance_percent: averageOf(subjects.map((s) => s.attendance.percent)),
+        attitude_average: averageOf(subjects.map((s) => s.attitude.average)),
+        formative_average: averageOf(subjects.map((s) => s.formative.average)),
+        summative_average: averageOf(subjects.map((s) => s.summative.average)),
+      },
+      subjects,
+    },
+  };
+});
+
+route("GET", "/api/lms/mobile/points", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const today = jakartaNow().date;
+  const entries = [
+    { type: "reward", value: 10, title: "Juara 2 lomba pidato", category: "Prestasi lomba" },
+    { type: "punishment", value: 5, title: "Terlambat masuk kelas", category: "Kedisiplinan" },
+    { type: "reward", value: 5, title: "Membantu kegiatan kebersihan", category: "Kepedulian" },
+  ]
+    .filter((_, index) => seeded(`point:${student.id}:${index}`) < 0.8)
+    .map((entry, index) => ({
+      id: student.id * 100 + index,
+      ...entry,
+      description: null,
+      date: addDays(today, -(index * 9 + 3)),
+      given_by: "Bu Rahma (Kesiswaan)",
+    }));
+  const total = (type) =>
+    entries.filter((e) => e.type === type).reduce((sum, e) => sum + e.value, 0);
+  const count = (type) => entries.filter((e) => e.type === type).length;
+
+  return {
+    status: 200,
+    body: {
+      student: studentSummary(student),
+      periode_name: "2026/2027",
+      show_balance: true,
+      summary: {
+        reward_total: total("reward"),
+        punishment_total: total("punishment"),
+        reward_count: count("reward"),
+        punishment_count: count("punishment"),
+        balance: total("reward") - total("punishment"),
+      },
+      entries,
+      rules: {
+        reward: [
+          {
+            category: "Prestasi lomba",
+            rules: [
+              { name: "Juara 1 tingkat kota", value: 20, description: null },
+              { name: "Juara 2 lomba pidato", value: 10, description: null },
+            ],
+          },
+        ],
+        punishment: [
+          {
+            category: "Kedisiplinan",
+            rules: [
+              { name: "Terlambat masuk kelas", value: 5, description: "Lebih dari 15 menit" },
+              { name: "Tidak memakai atribut lengkap", value: 3, description: null },
+            ],
+          },
+        ],
+      },
+    },
   };
 });
 

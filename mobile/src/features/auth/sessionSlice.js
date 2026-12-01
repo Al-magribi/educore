@@ -58,4 +58,5 @@ export default sessionSlice.reducer;
 
 export const selectSession = (state) => state.session;
 export const selectUser = (state) => state.session.user;
+export const selectUserRole = (state) => state.session.user?.role ?? null;
 export const selectIsSignedIn = (state) => state.session.status === "signedIn";

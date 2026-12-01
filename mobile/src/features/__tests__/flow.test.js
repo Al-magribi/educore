@@ -7,12 +7,14 @@ import path from "node:path";
 import { api } from "../../api/api";
 import { makeStore } from "../../api/store";
 import { getToken } from "../../storage/authToken";
+import { academicApi } from "../academic/api";
 import { attendanceApi } from "../attendance/api";
 import { authApi } from "../auth/api";
 import { ROLE_DENIED_MESSAGE } from "../auth/roles";
 import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
 import { notificationsApi } from "../notifications/api";
+import { pointsApi } from "../points/api";
 import { schoolApi } from "../school/api";
 import { evaluateAppInfo } from "../school/appInfo";
 import { schoolInfoUpdated, schoolSelected } from "../school/schoolSlice";
@@ -141,7 +143,7 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(store.getState().school).toMatchObject({
       status: "selected",
       school: { name: "SMA EduCore Demo" },
-      features: ["attendance_push"],
+      features: ["attendance_push", "academic_report", "student_points"],
     });
   });
 
@@ -192,6 +194,46 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(store.getState().session.status).toBe("signedIn");
 
     await store.dispatch(signOut());
+  });
+
+  it("orang tua: laporan akademik & poin anak; siswa dan anak lain ditolak", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+
+    const report = await run(store, academicApi.endpoints.getAcademicReport, {
+      studentId: 101,
+      month: 9,
+    }).unwrap();
+    expect(report).toMatchObject({ month: 9, semester: 1 });
+    expect(report.months).toHaveLength(12);
+    expect(report.subjects.length).toBeGreaterThan(0);
+    expect(report.summary.subjects).toBe(report.subjects.length);
+
+    const defaultMonth = await run(store, academicApi.endpoints.getAcademicReport, {
+      studentId: 101,
+    }).unwrap();
+    expect(defaultMonth.month).toBeGreaterThanOrEqual(1);
+
+    const points = await run(store, pointsApi.endpoints.getStudentPoints, {
+      studentId: 102,
+    }).unwrap();
+    expect(points.student.id).toBe(102);
+    expect(points.summary.balance).toBe(
+      points.summary.reward_total - points.summary.punishment_total,
+    );
+    expect(points.rules.reward.length).toBeGreaterThan(0);
+
+    const denied = await run(store, pointsApi.endpoints.getStudentPoints, { studentId: 103 });
+    expect(denied.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
+
+    const studentStore = await setupStore();
+    await studentStore.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+    const forStudent = await run(studentStore, academicApi.endpoints.getAcademicReport, {
+      studentId: 101,
+    });
+    expect(forStudent.error).toMatchObject({ status: 403 });
+    await studentStore.dispatch(signOut());
   });
 
   it("notifikasi: halaman berikutnya, tandai dibaca, badge berkurang", async () => {

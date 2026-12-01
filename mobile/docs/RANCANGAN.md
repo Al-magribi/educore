@@ -84,6 +84,7 @@ Pesan kegagalan (Bahasa Indonesia, dengan langkah berikutnya):
 |---|---|---|
 | **Beranda** | Kartu absensi hari ini (datang/pulang + status) dan ringkasan bulan ini | Pemilih anak (bila lebih dari 1) dan kartu absensi hari ini per anak |
 | **Absensi** | Kalender/daftar harian per bulan | Sama, untuk anak yang dipilih |
+| **Menu** | (belum ada; tab disembunyikan) | Menu seperti website orang tua, hanya yang fiturnya diumumkan server (§4.5) |
 | **Notifikasi** | Riwayat notifikasi, tanda belum dibaca | Sama |
 | **Akun** | Profil, sekolah, status izin notifikasi, Keluar, Ganti sekolah | Sama + daftar anak terhubung |
 
@@ -213,6 +214,49 @@ Bentuk respons (dipakai mock dan aplikasi):
 ```
 
 Error: `400` bila `month` bukan `YYYY-MM` atau orang tua tidak mengirim `student_id`; `403` bila anak bukan miliknya.
+
+### 4.5 Menu orang tua (setara menu website)
+
+Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` dan `cbt-db-lms-finance-tahfiz`. Dikerjakan bertahap per domain. Setiap menu hanya tampil bila fiturnya ada di `mobile.features` (diumumkan `server/router/<domain>/mobile/features.js`). Perhitungan memakai fungsi yang sama dengan halaman web; endpoint mobile hanya menyusun ulang bentuk datanya.
+
+| Tahap | Menu web | Fitur | Endpoint | Branch server |
+|---|---|---|---|---|
+| 1 | Laporan Akademik | `academic_report` | `GET /api/lms/mobile/academic-report?student_id=&month=1..12` | `feature/lms` |
+| 1 | Poin Siswa | `student_points` | `GET /api/lms/mobile/points?student_id=` | `feature/lms` |
+| 2 | Keuangan: Pembayaran (lihat + bayar Midtrans/transfer), Laporan Tabungan | — | `/api/finance/mobile/*` | `feature/finance` |
+| 3 | Laporan Tahfiz | — | `/api/tahfiz/mobile/*` | `feature/tahfiz` |
+| 4 | Database siswa (lihat + edit) | — | `/api/database/mobile/*` | `feature/db` |
+
+Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang sama dengan §4.4.
+
+```jsonc
+// GET /api/lms/mobile/academic-report?student_id=101&month=10
+// Tanpa month: bulan rapor terakhir yang dirilis (sebelum tgl 10 → dua bulan lalu).
+{ "student": { /* ... */ }, "month": 10, "semester": 1, "year": 2026,
+  "periode_name": "2026/2027",
+  "months": [ { "month": 7, "year": 2026, "semester": 1 }, /* ... sampai Juni */ ],
+  "summary": { "subjects": 17, "attendance_percent": 95, "attitude_average": 85,
+               "formative_average": 80.5, "summative_average": null },
+  "subjects": [ {
+    "id": 3, "name": "Matematika", "code": "MTK",
+    "attendance": { "meetings": 4, "percent": 75, "hadir": 3, "sakit": 1, "izin": 0, "alpa": 0 },
+    "attitude": { "average": 85, "kinerja": 80, "kedisiplinan": 90, "keaktifan": 85, "percaya_diri": 85, "note": null },
+    "formative": { "average": 80, "entries": [ { "chapter": "Bab 1", "type": "Tugas", "score": 80 } ] },
+    "summative": { "average": 82.5, "entries": [ { "chapter": "Bab 1", "type": "UH", "written": 80, "skill": 85, "final": 82.5 } ] }
+  } ],
+  "notice": "Siswa belum terdaftar di kelas pada periode aktif." /* hanya bila tidak ada kelas */ }
+
+// GET /api/lms/mobile/points?student_id=101
+{ "student": { /* ... */ }, "periode_name": "2026/2027", "show_balance": true,
+  "summary": { "reward_total": 20, "punishment_total": 5, "reward_count": 2, "punishment_count": 1,
+               "balance": 15 /* null bila sekolah menyembunyikan poin bersih */ },
+  "entries": [ { "id": 9, "type": "reward", "value": 10, "title": "Juara 2 lomba pidato",
+                 "description": null, "category": "Prestasi lomba", "date": "2026-11-20", "given_by": "Bu Rahma" } ],
+  "rules": { "reward": [ { "category": "Prestasi lomba", "rules": [ { "name": "...", "value": 10, "description": null } ] } ],
+             "punishment": [ /* sama */ ] } }
+```
+
+Nilai yang belum ada dikirim `null` (bukan `0`) supaya aplikasi bisa menampilkan "–".
 
 ## 5. Notifikasi absensi datang & pulang
 

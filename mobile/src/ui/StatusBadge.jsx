@@ -33,9 +33,15 @@ export function getStatusMeta(status) {
   };
 }
 
-export default function StatusBadge({ status, label, style }) {
+/**
+ * @param {object} props
+ * @param {string} [props.status]  status absensi (ATTENDANCE_STATUS)
+ * @param {string} [props.label]   menimpa label status
+ * @param {keyof TONES} [props.tone]  menimpa warna, untuk badge non-absensi (mis. poin)
+ */
+export default function StatusBadge({ status, label, tone: toneName, style }) {
   const meta = getStatusMeta(status);
-  const tone = TONES[meta.tone];
+  const tone = TONES[toneName] ?? TONES[meta.tone];
   const text = label ?? meta.label;
 
   return (

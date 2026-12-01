@@ -1,0 +1,86 @@
+// Tab "Menu": daftar fitur selain absensi (Laporan Akademik, Poin, dst).
+import { router } from "expo-router";
+import { Pressable, StyleSheet, View } from "react-native";
+
+import { colors, radius, spacing, touchTarget } from "../../theme/tokens";
+import { AppText, Card, EmptyState, Screen, ScreenHeader } from "../../ui";
+import { ChevronRight } from "../../ui/icons";
+import { useMenuItems } from "./useMenuItems";
+
+function MenuRow({ item }) {
+  const Icon = item.icon;
+  return (
+    <Pressable
+      onPress={() => router.push(item.href)}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
+      accessibilityHint={item.description}
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+    >
+      <View style={styles.iconBox}>
+        <Icon size={22} color={colors.navy} />
+      </View>
+      <View style={styles.text}>
+        <AppText variant="label" style={styles.title}>
+          {item.title}
+        </AppText>
+        <AppText variant="caption" tone="muted">
+          {item.description}
+        </AppText>
+      </View>
+      <ChevronRight size={20} color={colors.muted} />
+    </Pressable>
+  );
+}
+
+export default function MenuScreen() {
+  const items = useMenuItems();
+
+  return (
+    <Screen>
+      <ScreenHeader title="Menu" subtitle="Informasi lain dari sekolah" />
+      {items.length === 0 ? (
+        <EmptyState
+          title="Belum ada menu tambahan"
+          message="Sekolah ini belum mengaktifkan fitur lain untuk aplikasi."
+        />
+      ) : (
+        <Card padded={false}>
+          {items.map((item, index) => (
+            <View key={item.key}>
+              {index > 0 ? <View style={styles.divider} /> : null}
+              <MenuRow item={item} />
+            </View>
+          ))}
+        </Card>
+      )}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    minHeight: touchTarget + spacing.lg,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  pressed: { backgroundColor: colors.bg },
+  iconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.sm,
+    backgroundColor: colors.ice,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  text: { flex: 1, gap: 2 },
+  title: { color: colors.text, fontSize: 15 },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+    marginLeft: spacing.lg + 44 + spacing.md,
+  },
+});

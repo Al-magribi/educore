@@ -1,8 +1,10 @@
-// Tab bawah: Beranda, Absensi, Notifikasi (badge belum dibaca), Akun.
+// Tab bawah: Beranda, Absensi, Menu (bila ada menu untuk user ini),
+// Notifikasi (badge belum dibaca), Akun.
 import { Tabs } from "expo-router";
-import { Bell, CalendarCheck, House, UserRound } from "../../ui/icons";
+import { Bell, CalendarCheck, House, LayoutGrid, UserRound } from "../../ui/icons";
 
 import { useSessionUser } from "../../features/auth/useSessionUser";
+import { useMenuItems } from "../../features/menu/useMenuItems";
 import {
   selectUnreadCount,
   useGetNotificationsInfiniteQuery,
@@ -22,6 +24,7 @@ export default function TabsLayout() {
   usePushSetup();
   const { data } = useGetNotificationsInfiniteQuery();
   const unread = selectUnreadCount(data);
+  const hasMenu = useMenuItems().length > 0;
 
   return (
     <Tabs
@@ -39,6 +42,15 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="attendance"
         options={{ title: "Absensi", tabBarIcon: icon(CalendarCheck) }}
+      />
+      <Tabs.Screen
+        name="menu"
+        options={{
+          title: "Menu",
+          tabBarIcon: icon(LayoutGrid),
+          // Siswa / sekolah tanpa fitur tambahan: tab disembunyikan.
+          href: hasMenu ? undefined : null,
+        }}
       />
       <Tabs.Screen
         name="notifications"

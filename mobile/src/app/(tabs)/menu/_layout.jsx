@@ -1,0 +1,22 @@
+// Tab Menu: daftar menu + layar detail (dengan tombol kembali).
+import { Stack } from "expo-router";
+
+import { colors, fonts } from "../../../theme/tokens";
+
+export default function MenuLayout() {
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: colors.surface },
+        headerTintColor: colors.navy,
+        headerTitleStyle: { fontFamily: fonts.bold, fontSize: 18, color: colors.navy },
+        headerShadowVisible: false,
+        contentStyle: { backgroundColor: colors.bg },
+      }}
+    >
+      <Stack.Screen name="index" options={{ headerShown: false }} />
+      <Stack.Screen name="academic" options={{ title: "Laporan Akademik" }} />
+      <Stack.Screen name="points" options={{ title: "Poin Siswa" }} />
+    </Stack>
+  );
+}
