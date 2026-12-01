@@ -4,6 +4,7 @@
 export { default as ArrowLeftRight } from "lucide-react-native/icons/arrow-left-right";
 export { default as Award } from "lucide-react-native/icons/award";
 export { default as Bell } from "lucide-react-native/icons/bell";
+export { default as BookOpen } from "lucide-react-native/icons/book-open";
 export { default as BellOff } from "lucide-react-native/icons/bell-off";
 export { default as CalendarCheck } from "lucide-react-native/icons/calendar-check";
 export { default as CheckCheck } from "lucide-react-native/icons/check-check";

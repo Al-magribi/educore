@@ -20,6 +20,7 @@ export default function MenuLayout() {
       <Stack.Screen name="bills" options={{ title: "Pembayaran" }} />
       <Stack.Screen name="pay" options={{ title: "Bayar Tagihan" }} />
       <Stack.Screen name="savings" options={{ title: "Tabungan" }} />
+      <Stack.Screen name="tahfiz" options={{ title: "Laporan Tahfiz" }} />
     </Stack>
   );
 }

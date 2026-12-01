@@ -7,6 +7,7 @@ export { default as Card } from "./Card";
 export { default as ChildSwitcher, displayName, initialsOf } from "./ChildSwitcher";
 export { default as InlineAlert } from "./InlineAlert";
 export { default as OfflineBanner } from "./OfflineBanner";
+export { default as ProgressBar } from "./ProgressBar";
 export { default as SchoolLogo } from "./SchoolLogo";
 export { default as Screen } from "./Screen";
 export { default as ScreenHeader } from "./ScreenHeader";

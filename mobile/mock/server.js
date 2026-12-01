@@ -28,7 +28,7 @@ const CONFIG = {
   paymentMode: env.MOCK_PAYMENT_MODE || "bank_transfer",
   features: (
     env.MOCK_FEATURES ??
-    "attendance_push,academic_report,student_points,finance_bills,finance_savings"
+    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report"
   )
     .split(",")
     .map((f) => f.trim())
@@ -967,6 +967,71 @@ route("GET", "/api/finance/mobile/savings", ({ req, query }) => {
         withdrawal_count: transactions.filter((t) => t.type === "withdrawal").length,
       },
       transactions,
+    },
+  };
+});
+
+// ----- Laporan Tahfiz (orang tua) -----------------------------------------
+
+route("GET", "/api/tahfiz/mobile/report", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const today = jakartaNow().date;
+  const achieved = student.id === 101 ? 412 : 120;
+  const targets = [
+    {
+      id: 1,
+      title: "Target Juz 30",
+      target_ayahs: 564,
+      achieved_ayahs: achieved,
+      percent: Math.round((achieved / 564) * 10000) / 100,
+      completed: false,
+      items: ["Juz 30"],
+      notes: null,
+    },
+    {
+      id: 2,
+      title: "Surat pilihan",
+      target_ayahs: 30,
+      achieved_ayahs: 30,
+      percent: 100,
+      completed: true,
+      items: ["67. Al-Mulk (1-30)"],
+      notes: "Murajaah tiap Jumat",
+    },
+  ];
+  const records = [
+    { activity: "Ziyadah", range: "79. An-Nazi'at ayat 1-15", fluency: "A", tajweed: "B" },
+    { activity: "Murajaah", range: "78. An-Naba ayat 1-40", fluency: "B", tajweed: "B" },
+    { activity: "Ziyadah", range: "78. An-Naba:31 s.d. 79. An-Nazi'at:5", fluency: "A", tajweed: "A" },
+  ].map((record, index) => ({
+    id: student.id * 100 + index,
+    date: addDays(today, -(index * 2 + 1)),
+    ...record,
+    note: index === 0 ? "Lancar, perhatikan mad." : null,
+    recorded_by: "Ust. Hasan",
+  }));
+  const targetAyahs = targets.reduce((sum, t) => sum + t.target_ayahs, 0);
+  const achievedAyahs = targets.reduce((sum, t) => sum + t.achieved_ayahs, 0);
+  return {
+    status: 200,
+    body: {
+      periode_name: "2026/2027",
+      summary: {
+        target_ayahs: targetAyahs,
+        achieved_ayahs: achievedAyahs,
+        completion_percent: Math.round((targets.reduce((s2, t) => s2 + t.percent, 0) / targets.length) * 100) / 100,
+        active_plans: targets.length,
+        completed_plans: targets.filter((t) => t.completed).length,
+        total_records: 24,
+        ziyadah_records: 15,
+        last_record_date: records[0].date,
+      },
+      targets,
+      records,
     },
   };
 });

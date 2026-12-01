@@ -2,7 +2,7 @@
 // Menu tampil bila role cocok DAN server sekolah mengumumkan fiturnya di
 // appInfo.mobile.features, karena server bisa lebih lama dari aplikasi
 // atau produknya tidak membawa domain itu (mobile/CLAUDE.md §2).
-import { Award, GraduationCap, PiggyBank, Wallet } from "../../ui/icons";
+import { Award, BookOpen, GraduationCap, PiggyBank, Wallet } from "../../ui/icons";
 
 /**
  * @typedef {object} MenuItem
@@ -52,6 +52,15 @@ export const MENU_ITEMS = [
     feature: "finance_savings",
     roles: ["parent"],
     href: "/menu/savings",
+  },
+  {
+    key: "tahfiz",
+    title: "Laporan Tahfiz",
+    description: "Target, capaian, dan setoran hafalan",
+    icon: BookOpen,
+    feature: "tahfiz_report",
+    roles: ["parent"],
+    href: "/menu/tahfiz",
   },
 ];
 

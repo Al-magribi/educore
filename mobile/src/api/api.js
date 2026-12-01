@@ -31,6 +31,7 @@ export const api = createApi({
     "Points",
     "Bills",
     "Savings",
+    "Tahfiz",
   ],
   // Aplikasi selalu online: data diambil ulang saat kembali ke foreground
   // atau saat koneksi pulih (lihat setupAppListeners di store.js).

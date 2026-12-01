@@ -225,7 +225,7 @@ Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` d
 | 1 | Poin Siswa | `student_points` | `GET /api/lms/mobile/points?student_id=` | `feature/lms` |
 | 2 | Keuangan → Pembayaran (lihat + bayar) | `finance_bills` | `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` | `feature/finance` |
 | 2 | Keuangan → Laporan Tabungan | `finance_savings` | `GET /api/finance/mobile/savings?student_id=` | `feature/finance` |
-| 3 | Laporan Tahfiz | — | `/api/tahfiz/mobile/*` | `feature/tahfiz` |
+| 3 | Laporan Tahfiz | `tahfiz_report` | `GET /api/tahfiz/mobile/report?student_id=` | `feature/tahfiz` |
 | 4 | Database siswa (lihat + edit) | — | `/api/database/mobile/*` | `feature/db` |
 
 Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang sama dengan §4.4.
@@ -295,6 +295,23 @@ Nilai yang belum ada dikirim `null` (bukan `0`) supaya aplikasi bisa menampilkan
 ```
 
 Di semua endpoint Keuangan, `student_id` yang bukan anak sendiri dibalas `403`. Endpoint web lama diam-diam memakai anak pertama; endpoint mobile tidak.
+
+**Anak yang ditampilkan.** Aplikasi hanya menampilkan anak yang terdaftar di kelas pada periode aktif satuannya (`u_parent_students` + `u_class_enrollments` periode aktif). Anak yang lulus/keluar tidak muncul di `GET /api/lms/mobile/home`, dan endpoint lms serta tahfiz membalas `403` untuknya.
+
+**Laporan Tahfiz** (tahap 3), memakai perhitungan yang sama dengan halaman web (`buildPersonalReportResponse`):
+
+```jsonc
+// GET /api/tahfiz/mobile/report?student_id=101
+{ "periode_name": "2026/2027",
+  "summary": { "target_ayahs": 594, "achieved_ayahs": 442, "completion_percent": 86.52,
+               "active_plans": 2, "completed_plans": 1, "total_records": 24, "ziyadah_records": 15,
+               "last_record_date": "2026-11-30" },
+  "targets": [ { "id": 1, "title": "Target Juz 30", "target_ayahs": 564, "achieved_ayahs": 412,
+                 "percent": 73.05, "completed": false, "items": [ "Juz 30" ], "notes": null } ],
+  "records": [ { "id": 7, "date": "2026-11-30", "activity": "Ziyadah", "range": "79. An-Nazi'at ayat 1-15",
+                 "fluency": "A", "tajweed": "B", "note": null, "recorded_by": "Ust. Hasan" } ],
+  "notice": "..." /* bila belum ada data siswa di periode aktif */ }
+```
 
 ## 5. Notifikasi absensi datang & pulang
 

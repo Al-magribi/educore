@@ -16,6 +16,7 @@ import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
 import { notificationsApi } from "../notifications/api";
 import { pointsApi } from "../points/api";
+import { tahfizApi } from "../tahfiz/api";
 import { schoolApi } from "../school/api";
 import { evaluateAppInfo } from "../school/appInfo";
 import { schoolInfoUpdated, schoolSelected } from "../school/schoolSlice";
@@ -150,6 +151,7 @@ describe("alur aplikasi terhadap mock server", () => {
         "student_points",
         "finance_bills",
         "finance_savings",
+        "tahfiz_report",
       ],
     });
   });
@@ -295,6 +297,22 @@ describe("alur aplikasi terhadap mock server", () => {
 
     const denied = await run(store, financeApi.endpoints.getBills, { studentId: 103 });
     expect(denied.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
+  });
+
+  it("orang tua: laporan tahfiz anak; anak lulus ditolak", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+
+    const report = await run(store, tahfizApi.endpoints.getTahfizReport, {
+      studentId: 101,
+    }).unwrap();
+    expect(report.targets.length).toBeGreaterThan(0);
+    expect(report.records[0]).toHaveProperty("range");
+    expect(report.summary.completion_percent).toBeLessThanOrEqual(100);
+
+    const alumni = await run(store, tahfizApi.endpoints.getTahfizReport, { studentId: 104 });
+    expect(alumni.error).toMatchObject({ status: 403 });
     await store.dispatch(signOut());
   });
 
