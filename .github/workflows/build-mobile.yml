@@ -1,0 +1,57 @@
+name: Check Mobile App
+
+# Lint + unit test aplikasi Android (mobile/) di feature/mobile.
+# Sengaja tanpa EAS Build: paket Free hanya 15 build Android/bulan, jadi build
+# preview/production dijalankan manual untuk rilis (mobile/CLAUDE.md "Wajib gratis").
+
+on:
+  push:
+    branches:
+      - feature/mobile
+    paths:
+      - "mobile/**"
+      - ".github/workflows/build-mobile.yml"
+  pull_request:
+    branches:
+      - feature/mobile
+    paths:
+      - "mobile/**"
+      - ".github/workflows/build-mobile.yml"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test -- --ci
