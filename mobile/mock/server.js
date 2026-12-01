@@ -28,7 +28,7 @@ const CONFIG = {
   paymentMode: env.MOCK_PAYMENT_MODE || "bank_transfer",
   features: (
     env.MOCK_FEATURES ??
-    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report,student_profile"
+    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report,student_profile,student_documents"
   )
     .split(",")
     .map((f) => f.trim())
@@ -1106,7 +1106,7 @@ route("PUT", "/api/database/mobile/student", ({ req, query, body }) => {
   }
   if (!next.full_name) next.full_name = data.profile.full_name;
   for (const key of ["father_nik", "mother_nik"]) {
-    if (next[key] && !/^d{16}$/.test(next[key])) {
+    if (next[key] && !/^\d{16}$/.test(next[key])) {
       return { status: 400, body: { message: "NIK harus 16 digit angka." } };
     }
   }
@@ -1116,6 +1116,126 @@ route("PUT", "/api/database/mobile/student", ({ req, query, body }) => {
   }
   profiles.set(student.id, { profile: next, siblings });
   return { status: 200, body: { message: "Data siswa berhasil diperbarui.", ...mockProfile(student) } };
+});
+
+// ----- Berkas siswa (GET/POST/DELETE /api/database/mobile/documents) ------
+
+const DOCUMENT_TYPES = [
+  { type: "ijazah", label: "Ijazah" },
+  { type: "akta_kelahiran", label: "Akta Kelahiran" },
+  { type: "kartu_keluarga", label: "Kartu Keluarga" },
+];
+const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+const DOCUMENT_EXTENSIONS = ["pdf", "jpg", "jpeg", "png"];
+let nextDocumentId = 900;
+// student_id → Map(document_type → { id, ..., data })
+const studentDocuments = new Map();
+
+const documentsOf = (studentId) => {
+  if (!studentDocuments.has(studentId)) {
+    const docs = new Map();
+    // Contoh: anak kedua sudah punya Kartu Keluarga (gambar ikon aplikasi).
+    if (studentId === 102) {
+      const data = fs.readFileSync(LOGO_PATH);
+      docs.set("kartu_keluarga", {
+        id: nextDocumentId++,
+        file_name: "Kartu_Keluarga_Siti_Aminah.png",
+        original_file_name: "kk-keluarga.png",
+        mime_type: "image/png",
+        file_size: data.length,
+        uploader_name: "Bapak Wali",
+        updated_at: new Date(Date.now() - 3 * 86400000).toISOString(),
+        data,
+      });
+    }
+    studentDocuments.set(studentId, docs);
+  }
+  return studentDocuments.get(studentId);
+};
+
+const toAppDocument = ({ data: _data, ...doc }) => doc;
+
+route("GET", "/api/database/mobile/documents", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+  const docs = documentsOf(student.id);
+  return {
+    status: 200,
+    body: {
+      types: DOCUMENT_TYPES.map(({ type, label }) => ({
+        type,
+        label,
+        document: docs.has(type) ? toAppDocument(docs.get(type)) : null,
+      })),
+      max_size_bytes: DOCUMENT_MAX_BYTES,
+      extensions: DOCUMENT_EXTENSIONS,
+    },
+  };
+});
+
+route("POST", "/api/database/mobile/documents", ({ req, query, body }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+  const file = body?.__files?.file;
+  if (!file) return { status: 400, body: { message: "File berkas wajib diunggah." } };
+  const ext = (/\.([a-z0-9]+)$/i.exec(file.filename)?.[1] || "").toLowerCase();
+  if (!DOCUMENT_EXTENSIONS.includes(ext)) {
+    return { status: 400, body: { message: "Format file tidak didukung. Gunakan PDF, JPG, JPEG, atau PNG." } };
+  }
+  if (file.size > DOCUMENT_MAX_BYTES) {
+    return { status: 400, body: { message: "Ukuran file melebihi 5 MB. Gunakan file yang lebih kecil." } };
+  }
+  const kind = DOCUMENT_TYPES.find((item) => item.type === body.document_type);
+  if (!kind) {
+    return { status: 400, body: { message: "Jenis berkas tidak valid. Pilih Ijazah, Akta Kelahiran, atau Kartu Keluarga." } };
+  }
+  const docs = documentsOf(student.id);
+  const replaced = docs.has(kind.type);
+  const doc = {
+    id: replaced ? docs.get(kind.type).id : nextDocumentId++,
+    file_name: `${kind.label.replace(/\s+/g, "_")}_${student.full_name.replace(/\s+/g, "_")}.${ext}`,
+    original_file_name: file.filename,
+    mime_type: file.type,
+    file_size: file.size,
+    uploader_name: auth.user.full_name,
+    updated_at: new Date().toISOString(),
+    data: file.data,
+  };
+  docs.set(kind.type, doc);
+  return {
+    status: replaced ? 200 : 201,
+    body: { message: `Berkas ${kind.label} berhasil disimpan.`, document: toAppDocument(doc) },
+  };
+});
+
+const findDocument = (studentId, documentId) =>
+  [...documentsOf(studentId).entries()].find(([, doc]) => String(doc.id) === String(documentId));
+
+route("DELETE", "/api/database/mobile/documents/:id", ({ req, query, params }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+  const found = findDocument(student.id, params.id);
+  if (!found) return { status: 404, body: { message: "Berkas tidak ditemukan." } };
+  documentsOf(student.id).delete(found[0]);
+  const label = DOCUMENT_TYPES.find((item) => item.type === found[0])?.label || "siswa";
+  return { status: 200, body: { message: `Berkas ${label} berhasil dihapus.` } };
+});
+
+route("GET", "/api/database/mobile/documents/:id/file", ({ req, query, params }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+  const found = findDocument(student.id, params.id);
+  if (!found) return { status: 404, body: { message: "Berkas tidak ditemukan." } };
+  const doc = found[1];
+  return { status: 200, file: { type: doc.mime_type, name: doc.file_name, data: doc.data } };
 });
 
 // ----- Simulasi (bukan bagian kontrak) -------------------------------------
@@ -1209,7 +1329,7 @@ route("POST", "/__mock/revoke-all", () => {
 // HTTP
 // ---------------------------------------------------------------------------
 // multipart/form-data sederhana: field teks jadi string, file jadi
-// { filename, type, size } di body.__files (isi file tidak disimpan).
+// { filename, type, size, data } di body.__files (data = Buffer isi file).
 const parseMultipart = (buffer, boundary) => {
   const body = { __files: {} };
   const text = buffer.toString("latin1");
@@ -1223,7 +1343,8 @@ const parseMultipart = (buffer, boundary) => {
     const filename = /filename="([^"]*)"/.exec(headers)?.[1];
     if (filename !== undefined) {
       const type = /Content-Type:\s*([^\r\n]+)/i.exec(headers)?.[1] || "application/octet-stream";
-      body.__files[name] = { filename, type, size: Buffer.byteLength(value, "latin1") };
+      const data = Buffer.from(value, "latin1");
+      body.__files[name] = { filename, type, size: data.length, data };
     } else {
       body[name] = Buffer.from(value, "latin1").toString("utf8");
     }
@@ -1284,6 +1405,16 @@ const server = http.createServer(async (req, res) => {
   const params = Object.fromEntries(match.r.keys.map((k, i) => [k, match.m[i + 1]]));
   try {
     const result = match.r.handler({ req, body, params, query: url.searchParams });
+    if (result.file) {
+      res.writeHead(200, {
+        "Content-Type": result.file.type,
+        "Content-Disposition": `attachment; filename="${result.file.name}"`,
+        "Content-Length": result.file.data.length,
+      });
+      res.end(result.file.data);
+      console.log(`${req.method} ${url.pathname}${url.search} → 200 file (${Date.now() - started} ms)`);
+      return;
+    }
     send(result.status, result.body);
   } catch (error) {
     console.error(error);

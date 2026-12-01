@@ -10,8 +10,16 @@ export const DEFAULT_TIMEOUT_MS = 15000;
 
 const ABSOLUTE_URL = /^https?:\/\//i;
 
-const joinUrl = (baseUrl, path) =>
+export const joinUrl = (baseUrl, path) =>
   `${baseUrl.replace(/\/+$/, "")}/${String(path).replace(/^\/+/, "")}`;
+
+/** Header standar aplikasi (dipakai juga untuk unduhan berkas, src/api/download.js). */
+export const buildHeaders = ({ token, appVersion, accept = "application/json" }) => ({
+  Accept: accept,
+  "X-Client": CLIENT_ID,
+  "X-App-Version": appVersion,
+  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+});
 
 /**
  * @param {object} options
@@ -51,12 +59,12 @@ export function createBaseQuery({
     }
 
     const token = getToken();
+    // Header dari request tidak boleh menimpa Authorization.
+    const { Authorization, ...standard } = buildHeaders({ token, appVersion });
     request.headers = {
-      Accept: "application/json",
-      "X-Client": CLIENT_ID,
-      "X-App-Version": appVersion,
+      ...standard,
       ...request.headers,
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(Authorization ? { Authorization } : {}),
     };
 
     const result = await rawBaseQuery(request, api, extraOptions);

@@ -18,6 +18,8 @@ export { default as Download } from "lucide-react-native/icons/download";
 export { default as ExternalLink } from "lucide-react-native/icons/external-link";
 export { default as Eye } from "lucide-react-native/icons/eye";
 export { default as EyeOff } from "lucide-react-native/icons/eye-off";
+export { default as FileText } from "lucide-react-native/icons/file-text";
+export { default as FileUp } from "lucide-react-native/icons/file-up";
 export { default as GraduationCap } from "lucide-react-native/icons/graduation-cap";
 export { default as House } from "lucide-react-native/icons/house";
 export { default as IdCard } from "lucide-react-native/icons/id-card";

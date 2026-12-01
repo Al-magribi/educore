@@ -227,6 +227,7 @@ Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` d
 | 2 | Keuangan → Laporan Tabungan | `finance_savings` | `GET /api/finance/mobile/savings?student_id=` | `feature/finance` |
 | 3 | Laporan Tahfiz | `tahfiz_report` | `GET /api/tahfiz/mobile/report?student_id=` | `feature/tahfiz` |
 | 4 | Database siswa (lihat + edit) | `student_profile` | `GET`/`PUT /api/database/mobile/student?student_id=` | `feature/db` |
+| 4 | Database siswa → Dokumen (lihat, unggah, ganti, hapus) | `student_documents` | `GET`/`POST /api/database/mobile/documents?student_id=`, `DELETE /api/database/mobile/documents/:id?student_id=`, `GET /api/database/mobile/documents/:id/file?student_id=` | `feature/db` |
 
 Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang sama dengan §4.4.
 
@@ -332,7 +333,30 @@ Di semua endpoint Keuangan, `student_id` yang bukan anak sendiri dibalas `403`. 
 // Respons: { "message": "Data siswa berhasil diperbarui.", ...sama dengan GET }
 ```
 
-Dokumen siswa (unggah/unduh berkas di form web) belum ada di aplikasi.
+**Berkas Siswa** (tahap 4). Jenis berkas sama dengan web: Ijazah, Akta Kelahiran, Kartu Keluarga. Satu jenis hanya punya satu berkas; unggah ulang mengganti berkas lama (id tetap). Format PDF/JPG/JPEG/PNG, maks. 5 MB; batasnya dikirim server (`max_size_bytes`, `extensions`) dan dicek juga di aplikasi sebelum unggah. Logika simpan/hapus memakai fungsi yang sama dengan route web (`saveStudentDocumentUpload`, `deleteStudentDocument` di `RouterDatabase.js`).
+
+Isi berkas butuh login, sedangkan penampil PDF/gambar Android tidak bisa membawa header `Authorization`. Karena itu aplikasi mengunduh berkas ke cache lewat `expo-file-system` dengan header yang sama dengan `baseQuery` (`src/api/download.js`), lalu membukanya dengan `File.preview()`. Unduhan yang gagal hanya memberi kode status (pesan server tidak terbaca), jadi pesannya dibuat di aplikasi: `401` → sesi berakhir, `403`/`404` → kalimat sendiri.
+
+```jsonc
+// GET /api/database/mobile/documents?student_id=101
+{ "types": [
+    { "type": "ijazah", "label": "Ijazah", "document": null },
+    { "type": "kartu_keluarga", "label": "Kartu Keluarga",
+      "document": { "id": 12, "file_name": "Kartu_Keluarga_Abdul_Azis_1764600000000.png",
+                    "original_file_name": "kk.png", "mime_type": "image/png", "file_size": 393493,
+                    "uploader_name": "...", "updated_at": "2026-11-28T09:00:00.000Z" } } ],
+  "max_size_bytes": 5242880, "extensions": ["pdf", "jpg", "jpeg", "png"] }
+
+// POST /api/database/mobile/documents?student_id=101   (multipart: file, document_type)
+// 201 baru / 200 mengganti: { "message": "Berkas Ijazah berhasil disimpan.", "document": { ... } }
+// 400: format/ukuran/jenis salah
+
+// DELETE /api/database/mobile/documents/12?student_id=101
+// { "message": "Berkas Kartu Keluarga berhasil dihapus." }
+
+// GET /api/database/mobile/documents/12/file?student_id=101
+// Isi berkas (Content-Disposition: attachment)
+```
 
 ## 5. Notifikasi absensi datang & pulang
 

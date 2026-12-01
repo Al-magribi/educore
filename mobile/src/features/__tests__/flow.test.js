@@ -16,6 +16,7 @@ import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
 import { notificationsApi } from "../notifications/api";
 import { pointsApi } from "../points/api";
+import { documentsApi } from "../documents/api";
 import { profileApi } from "../profile/api";
 import { tahfizApi } from "../tahfiz/api";
 import { schoolApi } from "../school/api";
@@ -154,6 +155,7 @@ describe("alur aplikasi terhadap mock server", () => {
         "finance_savings",
         "tahfiz_report",
         "student_profile",
+        "student_documents",
       ],
     });
   });
@@ -348,6 +350,80 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(invalid.error).toMatchObject({ status: 400 });
 
     const alumni = await run(store, profileApi.endpoints.getStudentProfile, { studentId: 104 });
+    expect(alumni.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
+  });
+
+  it("orang tua: berkas siswa, unggah, ganti, hapus", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+
+    const list = await run(store, documentsApi.endpoints.getStudentDocuments, {
+      studentId: 101,
+    }).unwrap();
+    expect(list.types.map((item) => item.type)).toEqual([
+      "ijazah",
+      "akta_kelahiran",
+      "kartu_keluarga",
+    ]);
+    expect(list.types.every((item) => item.document === null)).toBe(true);
+    expect(list.max_size_bytes).toBe(5 * 1024 * 1024);
+
+    const pdf = (name) =>
+      new File([new Uint8Array([37, 80, 68, 70])], name, {
+        type: "application/pdf",
+      });
+    const created = await store
+      .dispatch(
+        documentsApi.endpoints.uploadStudentDocument.initiate({
+          studentId: 101,
+          documentType: "akta_kelahiran",
+          file: pdf("akta.pdf"),
+        }),
+      )
+      .unwrap();
+    expect(created.message).toBe("Berkas Akta Kelahiran berhasil disimpan.");
+    expect(created.document).toMatchObject({
+      original_file_name: "akta.pdf",
+      file_size: 4,
+    });
+
+    // Unggah ulang jenis yang sama mengganti berkas (id tetap).
+    const replaced = await store
+      .dispatch(
+        documentsApi.endpoints.uploadStudentDocument.initiate({
+          studentId: 101,
+          documentType: "akta_kelahiran",
+          file: pdf("akta-baru.pdf"),
+        }),
+      )
+      .unwrap();
+    expect(replaced.document.id).toBe(created.document.id);
+    expect(replaced.document.original_file_name).toBe("akta-baru.pdf");
+
+    const wrongFormat = await store.dispatch(
+      documentsApi.endpoints.uploadStudentDocument.initiate({
+        studentId: 101,
+        documentType: "ijazah",
+        file: new File(["teks"], "catatan.txt", { type: "text/plain" }),
+      }),
+    );
+    expect(wrongFormat.error).toMatchObject({ status: 400 });
+
+    await store
+      .dispatch(
+        documentsApi.endpoints.deleteStudentDocument.initiate({
+          studentId: 101,
+          documentId: created.document.id,
+        }),
+      )
+      .unwrap();
+    const after = await run(store, documentsApi.endpoints.getStudentDocuments, {
+      studentId: 101,
+    }).unwrap();
+    expect(after.types.every((item) => item.document === null)).toBe(true);
+
+    const alumni = await run(store, documentsApi.endpoints.getStudentDocuments, { studentId: 104 });
     expect(alumni.error).toMatchObject({ status: 403 });
     await store.dispatch(signOut());
   });

@@ -8,12 +8,13 @@ const ALL = [
   "finance_savings",
   "tahfiz_report",
   "student_profile",
+  "student_documents",
 ];
 
 describe("visibleMenuItems", () => {
   it("menampilkan menu orang tua yang fiturnya ada di server", () => {
     const keys = visibleMenuItems({ role: "parent", features: ALL }).map((i) => i.key);
-    expect(keys).toEqual(["academic", "points", "bills", "savings", "tahfiz", "profile"]);
+    expect(keys).toEqual(["academic", "points", "bills", "savings", "tahfiz", "profile", "documents"]);
   });
 
   it("produk tanpa finance tidak menampilkan menu keuangan", () => {

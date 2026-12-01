@@ -23,6 +23,7 @@ export default function MenuLayout() {
       <Stack.Screen name="tahfiz" options={{ title: "Laporan Tahfiz" }} />
       <Stack.Screen name="profile" options={{ title: "Data Siswa" }} />
       <Stack.Screen name="profile-edit" options={{ title: "Ubah Data Siswa" }} />
+      <Stack.Screen name="documents" options={{ title: "Berkas Siswa" }} />
     </Stack>
   );
 }
