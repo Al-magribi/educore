@@ -9,16 +9,18 @@ import RouterMigrasi from "./migration/RouterMigration.js";
 import RouterAcademic from "./academic/index.js";
 import RouterCbt from "./cbt/index.js";
 import RouterAiConfig from "./ai/RouterAiConfig.js";
+import RouterMobile from "./mobile/index.js";
 
+// `domain`: nama domain produk yang dilaporkan GET /api/mobile/app-info.
 const optionalRouteDefinitions = [
-  { basePath: "/api/database", modulePath: "./database/RouterDatabase.js" },
-  { basePath: "/api/lms", modulePath: "./lms/index.js" },
-  { basePath: "/api/finance", modulePath: "./finance/index.js" },
-  { basePath: "/api/tahfiz", modulePath: "./tahfiz/index.js" },
+  { basePath: "/api/database", modulePath: "./database/RouterDatabase.js", domain: "database" },
+  { basePath: "/api/lms", modulePath: "./lms/index.js", domain: "lms" },
+  { basePath: "/api/finance", modulePath: "./finance/index.js", domain: "finance" },
+  { basePath: "/api/tahfiz", modulePath: "./tahfiz/index.js", domain: "tahfiz" },
   { basePath: "/api/ai", modulePath: "./ai/RouterAiConfig.js" },
 ];
 
-const loadOptionalRouter = async ({ basePath, modulePath }) => {
+const loadOptionalRouter = async ({ basePath, modulePath, domain }) => {
   const filePath = fileURLToPath(new URL(modulePath, import.meta.url));
 
   if (!fs.existsSync(filePath)) {
@@ -26,7 +28,7 @@ const loadOptionalRouter = async ({ basePath, modulePath }) => {
   }
 
   const { default: router } = await import(modulePath);
-  return { basePath, router };
+  return { basePath, router, domain };
 };
 
 const optionalRoutes = (
@@ -40,11 +42,19 @@ const apiRouteRegistry = [
   { basePath: "/api/main", router: RouterMain },
   { basePath: "/api/academic", router: RouterAcademic },
   { basePath: "/api/cbt", router: RouterCbt },
+  { basePath: "/api/mobile", router: RouterMobile },
   ...optionalRoutes,
   { basePath: "/api", router: RouterMigrasi },
 ];
 
+// CBT selalu ada; domain lain hanya bila router-nya ikut di produk ini.
+const apiDomains = [
+  "cbt",
+  ...optionalRoutes.map(({ domain }) => domain).filter(Boolean),
+];
+
 const registerApiRoutes = (app) => {
+  app.locals.apiDomains = apiDomains;
   apiRouteRegistry.forEach(({ basePath, router }) => {
     app.use(basePath, router);
   });

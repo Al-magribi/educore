@@ -55,6 +55,9 @@ export const MAIN_OWNED_PATHS = [
   "server/utils/wrapper.js",
   // Wali kelas per periode, dipakai semua domain.
   "server/utils/homeroom.js",
+  // Aplikasi mobile: app-info, sesi, perangkat, inbox, push (mobile/docs/RANCANGAN.md §7).
+  "server/router/mobile/",
+  "server/services/push/",
 ];
 
 // Milik satu feature. main tidak boleh mengubahnya (sync pasti konflik), dan
@@ -103,7 +106,14 @@ export const FEATURE_OWNED_PATHS = {
     "client/src/service/finance/",
     "server/router/finance/",
   ],
+  // Aplikasi Android. Tidak di-compose ke release/* dan tidak ikut sync otomatis,
+  // jadi tidak ada restore_mobile_owned_paths di publish-*.yml. feature/mobile
+  // hanya boleh mengubah path ini (lihat runCheck).
+  mobile: ["mobile/"],
 };
+
+// Feature yang hanya boleh mengubah path miliknya sendiri.
+const STRICT_FEATURES = ["mobile"];
 
 // Stub fallback: file milik feature A yang sengaja disediakan feature B agar
 // produk tanpa feature A tetap bisa di-build. Compose memulihkan versi asli
@@ -150,6 +160,15 @@ const runCheck = (base, feature) => {
       })
     : [];
 
+  const outside = STRICT_FEATURES.includes(feature)
+    ? changed.filter((file) => !matches(file, FEATURE_OWNED_PATHS[feature]))
+    : [];
+  outside.forEach((file) => {
+    console.log(
+      `::error file=${file}::feature/${feature} hanya boleh mengubah ${FEATURE_OWNED_PATHS[feature].join(", ")}. Kerjakan file ini di branch pemiliknya.`,
+    );
+  });
+
   shared.forEach((file) => {
     console.log(
       `::warning file=${file}::File modul bersama diubah dari feature. Merge main dulu sebelum mengubahnya agar tidak konflik dengan perapian UI di main.`,
@@ -162,9 +181,16 @@ const runCheck = (base, feature) => {
     );
   });
 
-  if (blocked.length === 0) {
+  if (blocked.length === 0 && outside.length === 0) {
     console.log(`OK: tidak ada file milik main yang diubah sejak ${base}.`);
     return 0;
+  }
+  if (blocked.length === 0) {
+    console.log(
+      `
+${outside.length} file di luar wilayah feature/${feature} diubah. Lihat mobile/CLAUDE.md §0.`,
+    );
+    return 1;
   }
 
   blocked.forEach((file) => {
