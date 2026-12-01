@@ -1,5 +1,6 @@
 // Pembungkus expo-notifications (SDK 58): handler foreground, channel Android,
 // izin, dan token push Expo. Satu-satunya file yang memanggil modul native ini.
+import { isRunningInExpoGo } from "expo";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
@@ -70,10 +71,26 @@ export const getProjectId = () =>
   Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId ?? null;
 
 /**
+ * Expo Go (SDK 53+) tidak mendukung push remote di Android: fungsi token
+ * melempar error. Di sana push dilewati; layar lain tetap bisa dicoba.
+ */
+export const pushTokenUnsupported = () => isRunningInExpoGo();
+
+/**
+ * Pantau pergantian token push. Di Expo Go mengembalikan subscription kosong.
+ * @param {() => void} listener
+ */
+export function addPushTokenListener(listener) {
+  if (pushTokenUnsupported()) return { remove() {} };
+  return Notifications.addPushTokenListener(listener);
+}
+
+/**
  * Token push Expo perangkat ini.
  * @returns {Promise<{ token: string } | { token: null, reason: string }>}
  */
 export async function getExpoPushToken() {
+  if (pushTokenUnsupported()) return { token: null, reason: "expo_go" };
   if (!Device.isDevice) return { token: null, reason: "emulator" };
   const projectId = getProjectId();
   if (!projectId) return { token: null, reason: "no_project_id" };
@@ -86,7 +103,6 @@ export const deviceName = () => Device.modelName ?? null;
 export {
   DEFAULT_ACTION_IDENTIFIER,
   addNotificationReceivedListener,
-  addPushTokenListener,
   clearLastNotificationResponse,
   useLastNotificationResponse,
 } from "expo-notifications";
