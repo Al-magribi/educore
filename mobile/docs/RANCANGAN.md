@@ -1,0 +1,395 @@
+# Rancangan Aplikasi Android EduCore (Siswa & Orang Tua)
+
+Status: **rancangan v1 + boilerplate** (Expo SDK 58, layar masih placeholder). Aturan kerja harian ada di [../CLAUDE.md](../CLAUDE.md).
+
+## 1. Ringkasan keputusan
+
+| Hal | Keputusan |
+|---|---|
+| Teknologi | React Native dengan **Expo SDK 58** (managed + prebuild), JavaScript, `expo-router` |
+| Masa login | **90 hari**, bisa dicabut per perangkat (§4.2) |
+| Usia pengguna | Siswa termuda **15 tahun** → bukan aplikasi anak (Families Policy tidak berlaku) |
+| Notifikasi | Scan RFID datang/pulang **dan** koreksi absensi oleh sekolah |
+| Biaya | Semua layanan paket **gratis** (Expo Push, FCM, EAS Build Free); tanpa OTA. Satu-satunya biaya: Play Console US$25 sekali (§9.5) |
+| Package id | `id.educore.app` (**final**) |
+| Aplikasi | **Satu aplikasi untuk semua sekolah** di Play Store |
+| Pilih sekolah | Layar pertama: input **domain sekolah**, lalu aplikasi memakai API yang sudah ada di server sekolah itu |
+| Pengguna v1 | **Siswa** dan **orang tua** saja |
+| Fitur native v1 | **Notifikasi absensi datang dan pulang** (dari scan RFID gerbang) |
+| Koneksi | Selalu online. Tidak ada cache offline atau sinkronisasi |
+| Produk yang didukung | Server hasil `product/cbt-db-lms-finance` dan `product/cbt-db-lms-finance-tahfiz` |
+| Lokasi kode | Repo ini, folder `mobile/`, branch `feature/mobile` |
+| Palet | `#1B365D` · `#005A9C` · `#60C1E5` · `#A0E0EF` ([colorhunt](https://colorhunt.co/palette/1b365d005a9c60c1e5a0e0ef)) |
+
+## 2. Gambaran arsitektur
+
+```text
+ HP siswa / orang tua                     Server sekolah A (product/cbt-db-lms-finance[-tahfiz])
+┌──────────────────────┐   HTTPS + Bearer  ┌───────────────────────────────────────────┐
+│ EduCore (Expo RN)    │ ────────────────▶ │ /api/mobile/app-info   (main)             │
+│  - domain tersimpan  │                   │ /api/auth/login|load-user|logout (main)   │
+│  - token (SecureStore)│                  │ /api/mobile/devices, /notifications (main)│
+│  - Expo push token   │                   │ /api/lms/mobile/home|attendance (lms)     │
+└──────────▲───────────┘                   │                                           │
+           │ notifikasi                    │ scan RFID ─▶ notifyGatePush (lms)         │
+           │                               │   └▶ services/push (main) ─▶ pg-boss job  │
+┌──────────┴───────────┐   HTTPS           └──────────────────────┬────────────────────┘
+│ FCM (Firebase proyek │ ◀── Expo Push Service (exp.host) ◀────────┘
+│ milik pengembang)    │
+└──────────────────────┘
+```
+
+- Setiap sekolah tetap satu server dengan domain sendiri. Aplikasi tidak punya backend pusat.
+- Kredensial FCM disimpan di **EAS (Expo)**, bukan di server sekolah. Server sekolah cukup mengirim ke Expo Push API memakai token perangkat (opsional `EXPO_ACCESS_TOKEN` per server bila "enhanced push security" diaktifkan).
+- Pembatasan produk dijaga oleh endpoint `app-info`. Server tanpa domain `lms` dan `finance` menjawab `mobile.enabled: false`, lalu aplikasi menolaknya dengan pesan yang jelas.
+
+## 3. Alur pengguna
+
+### 3.1 Pertama kali dibuka
+
+```text
+Splash ─▶ [domain tersimpan?] ──tidak──▶ Layar "Masukkan domain sekolah"
+                 │ya                              │ ketik: smaalbayan.sch.id
+                 ▼                                ▼
+         [token valid?]                 Normalisasi ─▶ GET https://<domain>/api/mobile/app-info
+          │ya        │tidak                         │
+          ▼          ▼                              ▼
+       Beranda     Login  ◀── "Ya, ini sekolah saya" ── Kartu konfirmasi (logo + nama sekolah)
+```
+
+Normalisasi domain:
+1. `trim`, huruf kecil, buang `https://`/`http://`, path, query, dan `/` di akhir.
+2. Selalu pakai `https://`. `http://` dan IP lokal hanya diizinkan di build development.
+3. Timeout 10 detik.
+
+Pesan kegagalan (Bahasa Indonesia, dengan langkah berikutnya):
+
+| Kondisi | Pesan |
+|---|---|
+| Tidak bisa dihubungi / timeout | "Server sekolah tidak bisa dihubungi. Periksa domain dan koneksi internet." |
+| Respons bukan EduCore (`app !== "educore"`) | "Domain ini bukan server EduCore. Tanyakan alamat yang benar ke sekolah." |
+| `mobile.enabled === false` | "Sekolah ini belum mendukung aplikasi EduCore. Silakan gunakan website sekolah." |
+| Versi aplikasi < `min_app_version` | "Perbarui aplikasi EduCore untuk melanjutkan." + tombol ke Play Store |
+
+### 3.2 Login
+
+- Menampilkan logo dan nama sekolah, field **Username** dan **Kata sandi**, serta tautan "Ganti sekolah".
+- Request `POST /api/auth/login` dengan header `X-Client: educore-mobile`. Body sama dengan web (`username`, `password`).
+- Role yang diterima hanya `student` dan `parent`. Role lain langsung di-logout dengan pesan: "Aplikasi ini untuk siswa dan orang tua. Guru dan staf silakan memakai website sekolah."
+- Setelah login: minta izin notifikasi (Android 13+), daftarkan perangkat, lalu buka Beranda.
+
+### 3.3 Navigasi utama (tab bawah)
+
+| Tab | Siswa | Orang tua |
+|---|---|---|
+| **Beranda** | Kartu absensi hari ini (datang/pulang + status) dan ringkasan bulan ini | Pemilih anak (bila lebih dari 1) dan kartu absensi hari ini per anak |
+| **Absensi** | Kalender/daftar harian per bulan | Sama, untuk anak yang dipilih |
+| **Notifikasi** | Riwayat notifikasi, tanda belum dibaca | Sama |
+| **Akun** | Profil, sekolah, status izin notifikasi, Keluar, Ganti sekolah | Sama + daftar anak terhubung |
+
+Ketuk notifikasi absensi untuk membuka **Absensi** pada anak dan tanggal yang bersangkutan.
+
+### 3.4 Keluar / ganti sekolah
+
+1. `DELETE /api/mobile/devices/:token` (abaikan bila gagal).
+2. `POST /api/auth/logout`.
+3. Hapus token dari SecureStore. "Ganti sekolah" juga menghapus domain dan kembali ke layar domain.
+
+## 4. Kontrak API
+
+Aturan: aplikasi **hanya** memanggil `/api/mobile/*`, `/api/auth/*`, dan `/api/<domain>/mobile/*`. Endpoint halaman web tidak dipakai karena bentuknya ikut berubah bersama UI web, sedangkan aplikasi versi lama tetap beredar di HP pengguna. Semua endpoint mobile wajib **kompatibel ke belakang**. Perubahan yang memutus kontrak harus menaikkan `api_version` dan `min_app_version`.
+
+### 4.1 `GET /api/mobile/app-info` (publik, milik `main`)
+
+```json
+{
+  "app": "educore",
+  "api_version": 1,
+  "school": { "name": "SMA Al Bayan", "logo_url": "/assets/web/logo-xxx.png" },
+  "domains": ["cbt", "database", "lms", "finance", "tahfiz"],
+  "mobile": {
+    "enabled": true,
+    "min_app_version": "1.0.0",
+    "features": ["attendance_push"]
+  }
+}
+```
+
+- `school` diambil dari tabel `configurations` (kategori `app`), sumber yang sama dengan halaman web.
+- `domains` = router opsional yang berhasil dimuat di `registerApiRoutes.js`. Server tidak perlu env tambahan.
+- `mobile.enabled` = `domains` memuat `lms` dan `finance`, dan tidak dimatikan lewat env `MOBILE_APP_ENABLED=false`.
+- `mobile.features` dipakai aplikasi untuk menyembunyikan fitur yang belum ada di server sekolah itu, karena tiap sekolah bisa memakai versi server yang berbeda.
+
+### 4.2 Auth (milik `main`, kecuali `authorize.js`)
+
+| Endpoint | Perubahan |
+|---|---|
+| `POST /api/auth/login` | Bila header `X-Client: educore-mobile`: tambahkan `token` di body respons (cookie tetap di-set seperti biasa) |
+| `GET /api/auth/load-user` | Tidak berubah, otomatis jalan setelah `authorize` menerima Bearer |
+| `POST /api/auth/logout` | Baca token dari cookie **atau** `Authorization: Bearer` untuk log |
+| `server/middleware/authorize.js` (**milik `feature/lms`**) | `token = req.cookies.token \|\| bearer(req)`. Bila JWT punya `sid`: tolak (401) jika sesi di `u_mobile_sessions` dicabut, lalu perbarui `last_seen_at` paling sering 1x/jam |
+
+**Sesi mobile 90 hari.** Login web tetap 7 hari. Login dengan `X-Client: educore-mobile`:
+1. membuat baris `u_mobile_sessions` (§6);
+2. menerbitkan JWT `{ id, role, sid }` dengan `expiresIn: "90d"`.
+
+Sesi dicabut (`revoked_at = NOW()`) saat:
+- pengguna menekan Keluar atau Ganti sekolah (`POST /api/auth/logout`);
+- kata sandi diganti, yang mencabut **semua** sesi user itu;
+- akun dinonaktifkan;
+- admin menekan "Keluarkan dari semua perangkat" (nanti, di halaman pengguna web).
+
+Perangkat push (`u_mobile_devices`) terikat ke sesi. Mencabut sesi juga menonaktifkan token push-nya, sehingga HP yang sudah logout tidak menerima notifikasi anak lagi.
+
+Token 90 hari yang bocor berlaku lama. Karena itu token hanya disimpan di `expo-secure-store` (Android Keystore), tidak pernah ditulis ke log, dan pencabutan sesi dicek di setiap request.
+
+### 4.3 Perangkat & notifikasi (milik `main`)
+
+| Endpoint | Fungsi |
+|---|---|
+| `POST /api/mobile/devices` | Body `{ expo_push_token, platform, app_version, device_name }`. Upsert berdasarkan token. Bila token sudah dipakai user lain, pindahkan ke user ini |
+| `DELETE /api/mobile/devices/:token` | Nonaktifkan token milik user ini |
+| `GET /api/mobile/notifications?cursor=&limit=20` | Riwayat notifikasi user, terbaru dulu, plus `unread_count` |
+| `POST /api/mobile/notifications/read` | Body `{ ids: [...] }` atau `{ all: true }` |
+
+Semua endpoint di atas memakai `authorize("student", "parent")`.
+
+### 4.4 Data absensi (milik `feature/lms`)
+
+| Endpoint | Fungsi |
+|---|---|
+| `GET /api/lms/mobile/home` | Siswa: profil singkat + absensi hari ini + ringkasan bulan ini. Orang tua: daftar anak (dari `u_parent_students`), masing-masing dengan absensi hari ini |
+| `GET /api/lms/mobile/attendance?student_id=&month=YYYY-MM` | Daftar harian dari `attendance.daily_attendance`: tanggal, jam datang, jam pulang, status, keterangan |
+
+Aturan akses: siswa hanya boleh dirinya sendiri dan `student_id` diabaikan. Orang tua hanya boleh anak yang tercatat di `u_parent_students` dan mendapat 403 untuk anak lain.
+
+Contoh item absensi:
+
+```json
+{ "date": "2026-11-28", "checkin_at": "2026-11-28T06:52:10+07:00", "checkout_at": "2026-11-28T15:05:44+07:00",
+  "status": "hadir", "late_minutes": 0, "note": null }
+```
+
+`status`: `hadir` · `terlambat` · `izin` · `sakit` · `alpa` · `libur` · `belum_absen`, mengikuti status yang sudah dihitung `rfidDailyAttendance`.
+
+## 5. Notifikasi absensi datang & pulang
+
+### 5.1 Alur
+
+1. ESP32 memanggil `POST /api/lms/attendance/rfid/scan` (sudah ada).
+2. Setelah scan siswa tercatat sebagai datang/pulang, di titik yang sama dengan `notifyGateTelegramTap`, panggil `notifyGatePush(pool, {...})` (file baru di `server/router/lms/mobile/`). Pemanggilannya `void` dan tidak boleh memperlambat atau menggagalkan respons ke perangkat.
+3. `notifyGatePush` menentukan penerima: user siswa + semua orang tua di `u_parent_students` untuk siswa tersebut. Lalu memanggil `sendPushToUsers` dari `server/services/push/` (milik `main`).
+4. `sendPushToUsers`:
+   - menulis baris di `u_mobile_notifications` (inbox, idempoten lewat `UNIQUE (user_id, category, ref_key)`);
+   - memasukkan job pg-boss `mobile.push_send` (pg-boss sudah dipakai di `server/config/pgBoss.js`).
+5. Worker `mobile.push_send` mengirim ke `https://exp.host/--/api/v2/push/send` per batch ≤100, lalu memeriksa receipt. Token dengan `DeviceNotRegistered` diubah menjadi `is_active = false`. Kegagalan sementara di-retry oleh pg-boss (3x, backoff).
+
+### 5.2 Isi pesan
+
+| Kejadian | Judul | Isi |
+|---|---|---|
+| Datang tepat waktu | `Ahmad sudah tiba di sekolah` | `Masuk 06.52 · Tepat waktu` |
+| Datang terlambat | `Ahmad tiba terlambat` | `Masuk 07.21 · Terlambat 21 menit` |
+| Pulang | `Ahmad sudah pulang` | `Pulang 15.05` |
+
+- Untuk akun siswa, nama diganti "Kamu" (misalnya `Kamu sudah tercatat masuk`).
+- `data`: `{ type: "attendance", event: "checkin"|"checkout", student_id, date, notification_id }`.
+- Android channel `absensi` ("Absensi datang & pulang"), importance HIGH.
+- `ref_key` = `rfid:<scan_log_id>:<user_id>`, sehingga scan ganda tidak mengirim dua kali.
+- Mengikuti hari libur dan kebijakan absensi yang sama dengan Telegram: tidak ada notifikasi bila scan ditolak/diabaikan.
+
+### 5.3 Koreksi absensi oleh sekolah
+
+Perubahan absensi harian dari web juga dikirim ke siswa dan orang tua: input manual, ubah status (izin/sakit/alpa), atau koreksi jam lewat `attendance_manual_adjustment` / `attendance/reports/daily/:id`.
+
+| Kejadian | Judul | Isi |
+|---|---|---|
+| Status diubah | `Absensi Ahmad diperbarui` | `Jumat, 28 November · Izin` |
+| Jam datang/pulang dikoreksi | `Absensi Ahmad diperbarui` | `Jumat, 28 November · Masuk 06.52, Pulang 15.05` |
+| Data absensi dihapus | `Absensi Ahmad dihapus` | `Jumat, 28 November · Hubungi sekolah bila ada pertanyaan` |
+
+- Kategori `attendance_update`, `ref_key` = `manual:<adjustment_id>:<user_id>`.
+- Dikirim **setelah transaksi commit** agar notifikasi tidak terkirim untuk perubahan yang gagal disimpan.
+- Hapus massal (`bulk-delete`) dan impor tidak mengirim notifikasi satu per satu: maksimal 1 notifikasi per siswa per tanggal dalam 5 menit (dedup di job pg-boss). Tujuannya agar orang tua tidak dibanjiri pesan saat admin merapikan data.
+- Absensi per mata pelajaran (`/attendance/submit` oleh guru) **tidak** termasuk v1. Hanya absensi harian datang/pulang.
+- Nama petugas yang mengubah tidak ditampilkan, cukup "sekolah".
+
+### 5.4 Pengaturan
+
+v1: satu saklar di konfigurasi absensi LMS (`attendance_feature_setting`), yaitu "Kirim notifikasi aplikasi", default **aktif**. Pengguna bisa mematikan notifikasi dari pengaturan Android (per channel).
+
+## 6. Data baru
+
+Skema inti (milik `main`) di `database/newtable.sql` + patch `database/patches/<tanggal>_mobile_app.sql`:
+
+```sql
+CREATE TABLE IF NOT EXISTS public.u_mobile_sessions (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id       INT NOT NULL REFERENCES public.u_users(id) ON DELETE CASCADE,
+  device_name   TEXT,
+  app_version   TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at    TIMESTAMPTZ NOT NULL,          -- created_at + 90 hari
+  revoked_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_u_mobile_sessions_user ON public.u_mobile_sessions(user_id) WHERE revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS public.u_mobile_devices (
+  id               BIGSERIAL PRIMARY KEY,
+  user_id          INT NOT NULL REFERENCES public.u_users(id) ON DELETE CASCADE,
+  session_id       UUID REFERENCES public.u_mobile_sessions(id) ON DELETE SET NULL,
+  expo_push_token  TEXT NOT NULL UNIQUE,
+  platform         TEXT NOT NULL DEFAULT 'android',
+  app_version      TEXT,
+  device_name      TEXT,
+  is_active        BOOLEAN NOT NULL DEFAULT TRUE,
+  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_u_mobile_devices_user ON public.u_mobile_devices(user_id) WHERE is_active;
+
+CREATE TABLE IF NOT EXISTS public.u_mobile_notifications (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     INT NOT NULL REFERENCES public.u_users(id) ON DELETE CASCADE,
+  category    TEXT NOT NULL,              -- 'attendance_checkin' | 'attendance_checkout' | 'attendance_update'
+  ref_key     TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  data        JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  read_at     TIMESTAMPTZ,
+  UNIQUE (user_id, category, ref_key)
+);
+CREATE INDEX IF NOT EXISTS idx_u_mobile_notifications_user ON public.u_mobile_notifications(user_id, created_at DESC);
+```
+
+Job pg-boss harian menghapus riwayat notifikasi yang lebih dari 90 hari, serta sesi yang sudah kedaluwarsa atau dicabut lebih dari 30 hari lalu. `gen_random_uuid()` sudah bawaan PostgreSQL 13+.
+
+## 7. Pembagian kerja per branch
+
+| # | Branch | Pekerjaan | File |
+|---|---|---|---|
+| 1 | `main` | Peta kepemilikan: tambah `mobile: ["mobile/"]` ke `FEATURE_OWNED_PATHS`; `server/router/mobile/` dan `server/services/push/` ke `MAIN_OWNED_PATHS` | `scripts/ci/shared-paths.js` |
+| 2 | `main` | `app-info`, perangkat, inbox notifikasi; daftarkan `/api/mobile` | `server/router/mobile/`, `server/router/registerApiRoutes.js` |
+| 3 | `main` | Service push + worker pg-boss | `server/services/push/` |
+| 4 | `main` | Login mobile: buat sesi + JWT 90 hari + `token` di body; logout baca Bearer & cabut sesi; ganti kata sandi/nonaktifkan akun mencabut semua sesi | `server/router/auth/RouterAuth.js`, router reset kata sandi/aktivasi pengguna (center/academic) |
+| 5 | `main` | Tabel baru | `database/newtable.sql`, `database/patches/…_mobile_app.sql` |
+| 6 | `main` | Bagian "Aplikasi mobile" di CLAUDE.md root | `CLAUDE.md` |
+| 7 | `main` | Workflow `build-mobile.yml` (jalan hanya untuk `feature/mobile` + path `mobile/**`), lalu merge manual ke semua `feature/*` (aturan §0.6) | `.github/workflows/` |
+| 8 | `feature/lms` | `authorize.js` menerima Bearer + cek sesi `sid` | `server/middleware/authorize.js` |
+| 9 | `feature/lms` | `/api/lms/mobile/home`, `/api/lms/mobile/attendance`, `notifyGatePush` di scan RFID, `notifyAttendanceUpdate` di koreksi manual/hapus, saklar di konfigurasi absensi | `server/router/lms/mobile/`, `server/router/lms/RouterAttendance.js`, `server/router/lms/index.js`, `database/attendance_schema.sql` |
+| 10 | `feature/mobile` | Aplikasi Expo | `mobile/` saja |
+
+Urutan: 1 → 2–5 di `main` → tunggu sync → 8–9 di `feature/lms` → produk ter-publish → 10 bisa diuji ke server staging. Langkah 10 bisa dimulai paralel dengan mock API (§9).
+
+`feature/mobile`:
+- **tidak** di-compose ke `release/*` mana pun, karena aplikasi tidak di-deploy ke server sekolah;
+- **tidak** masuk daftar `sync-main-to-features.yml`. Merge `origin/main` secara manual bila butuh perubahan `CLAUDE.md`/workflow;
+- hanya boleh mengubah `mobile/`.
+
+## 8. Struktur folder `mobile/`
+
+Sudah dibuat sebagai boilerplate. Folder berisi `.gitkeep` = belum diisi.
+
+```text
+mobile/
+├── CLAUDE.md                # aturan proyek (+ @AGENTS.md: panduan Expo SDK 58)
+├── AGENTS.md                # dari template Expo
+├── README.md                # cara menjalankan & build
+├── docs/RANCANGAN.md
+├── app.config.js            # nama, package id, varian, plugin notifikasi & splash
+├── eas.json                 # profil development / preview / production
+├── eslint.config.js         # eslint-config-expo
+├── package.json             # terpisah dari root dan client; jest-expo
+├── mock/                    # mock API (belum diisi)
+├── src/
+│   ├── app/                 # expo-router (konvensi SDK 58: rute di src/app)
+│   │   ├── _layout.jsx      # provider: Redux, font, notifikasi
+│   │   ├── index.jsx        # redirect sesuai state (domain/token)
+│   │   ├── (onboarding)/school.jsx
+│   │   ├── (auth)/login.jsx
+│   │   └── (tabs)/_layout.jsx, home.jsx, attendance.jsx, notifications.jsx, account.jsx
+│   ├── api/                 # RTK Query: baseQuery dinamis (domain + Bearer), endpoint per domain
+│   ├── features/            # school, auth, attendance, notifications (slice + hooks + komponen layar)
+│   ├── push/                # registrasi token, handler tap, channel Android
+│   ├── storage/             # SecureStore (token), AsyncStorage (domain, info sekolah)
+│   ├── theme/               # tokens.js (palet, spacing, radius, tipografi)
+│   ├── ui/                  # Screen, Card, Button, TextField, StatusBadge, EmptyState, ErrorState, Skeleton
+│   └── utils/               # normalizeDomain, format tanggal id-ID (Asia/Jakarta), versi
+└── assets/                  # ikon aplikasi, splash, ikon notifikasi (monokrom)
+```
+
+## 9. Rilis & kualitas
+
+### 9.1 Identitas aplikasi
+
+| Item | Bisa diganti setelah rilis? | Keterangan |
+|---|---|---|
+| **Package id** (`android.package`) | **Tidak, selamanya.** Mengganti = aplikasi baru, unduhan, rating, dan pengguna mulai dari nol | Format nama domain terbalik dari domain **yang Anda miliki**, mis. domain `educore.id` → `id.educore.app`. Harus unik di seluruh Play Store. **Final: `id.educore.app`** (2026-11-28) |
+| Nama di Play Store | Ya | Maks. 30 karakter, mis. "EduCore – Siswa & Orang Tua". Cek dulu tidak bentrok dengan merek/aplikasi lain bernama EduCore |
+| Nama di layar HP | Ya | `name` di `app.config.js` ("EduCore") |
+| Akun developer | Aplikasi bisa dipindah antar akun (app transfer), tetapi prosesnya repot | Lihat 9.2 |
+
+Varian development/preview otomatis memakai `<package>.dev` / `<package>.preview` agar bisa terpasang berdampingan dengan versi Play Store di HP yang sama.
+
+### 9.2 Akun Play Console: perorangan vs organisasi
+
+| | Perorangan | Organisasi |
+|---|---|---|
+| Biaya | US$25 sekali bayar | US$25 sekali bayar |
+| Verifikasi | KTP/identitas + alamat + nomor HP | Badan usaha (PT/CV/yayasan) + **nomor D-U-N-S** (gratis, pengurusan bisa sampai ±30 hari) + situs web organisasi |
+| Nama penerbit di Play Store | Nama asli pemilik akun | Nama organisasi |
+| Syarat sebelum production | Akun yang dibuat setelah 13 Nov 2023 wajib **closed testing ≥12 tester yang ikut terus-menerus selama 14 hari**, baru bisa mengajukan akses production | Tidak ada syarat 12 tester |
+| Kesan bagi sekolah & orang tua | Penerbit nama pribadi | Lebih meyakinkan untuk aplikasi yang memegang data siswa |
+
+Saran: **akun organisasi** bila sudah ada badan usahanya. Urus D-U-N-S sekarang, karena memakan waktu paling lama, paralel dengan pengerjaan kode. Bila memakai akun perorangan, 12 tester bisa diambil dari guru/orang tua sekolah pilot, dan closed testing sekaligus menjadi uji lapangan. Mereka harus tetap terdaftar selama 14 hari penuh dan benar-benar memakai aplikasinya.
+
+### 9.3 Kebijakan Play
+
+- **Target audience**: 13–15, 16–17, dan 18+ (orang tua). Siswa termuda 15 tahun, jadi tidak memilih kelompok di bawah 13 tahun dan **Families Policy tidak berlaku**. Konten tetap harus sesuai untuk remaja: tanpa iklan dan tanpa konten pengguna publik.
+- **Data Safety**: data yang dikumpulkan = nama, username, ID pengguna, data absensi, dan token perangkat (untuk notifikasi). Dienkripsi saat transit. Tidak dijual dan tidak dibagikan, kecuali ke penyedia notifikasi (Expo/Firebase) sebagai pemroses. Pengguna bisa meminta penghapusan data lewat sekolah.
+- **Kebijakan privasi**: URL publik (mis. halaman di situs EduCore). Isinya juga menjelaskan bahwa data disimpan di server masing-masing sekolah.
+- **Akses untuk reviewer**: wajib menyediakan server demo + akun siswa dan orang tua di "App access", lengkap dengan domain yang harus dimasukkan.
+- **Izin**: hanya `POST_NOTIFICATIONS` dan internet. Izin penyimpanan dan overlay diblokir di `app.config.js`.
+
+### 9.4 Build, rilis, dan pengujian
+
+- **Build**: EAS Build paket Free menghasilkan AAB yang ditandatangani lewat Play App Signing. Keystore upload dikelola EAS. `versionCode` di-auto-increment EAS (`appVersionSource: remote`).
+- **Jalur rilis**: internal testing → closed testing (sekolah pilot) → production. `eas submit` mengunggah ke track internal sebagai draft, memakai service account Google Play (gratis).
+- **Tanpa OTA**: `expo-updates` tidak dipakai (§9.5). Semua perbaikan, termasuk JS kecil, dirilis sebagai versi baru di Play Store. Karena itu perbaikan butuh waktu review Google (biasanya beberapa jam sampai beberapa hari). Fitur penting dicek dulu di track internal.
+- **Pengujian**: Jest (`jest-expo`) + React Native Testing Library untuk `normalizeDomain`, baseQuery, dan reducer. Uji manual di Android 7.0 (API 24) & terbaru, layar 360dp, font scale 1.3x.
+- **Mock API**: `mobile/mock/` agar pengembangan aplikasi tidak menunggu langkah 2–9.
+
+### 9.5 Biaya: semua layanan di paket gratis
+
+Dicek 2026-11-28 dari halaman harga resmi. Cek ulang sebelum rilis, karena paket bisa berubah.
+
+| Layanan | Paket | Biaya | Batas yang relevan | Cara tetap gratis |
+|---|---|---|---|---|
+| Expo Push Service | — | **Gratis** ("no cost associated with sending notifications") | 600 notifikasi/detik **per proyek**, dipakai bersama semua server sekolah. Maks. 100 pesan per request. Tanpa SLA | Worker mengirim per batch ≤100 dan retry dengan backoff saat `TOO_MANY_REQUESTS`. Contoh: 20 sekolah × 1.000 siswa × 2 penerima dalam 30 menit pagi ≈ 22/detik, jauh di bawah batas |
+| Firebase Cloud Messaging | Spark | **Gratis** (produk no-cost, tanpa data pembayaran) | — | Proyek Firebase hanya dipakai untuk FCM. Jangan mengaktifkan produk berbayar (Firestore/Functions/Storage) di proyek ini |
+| EAS Build | Free | **Gratis**, tidak pernah ditagih biaya kelebihan | 15 build Android/bulan, antrean prioritas rendah (bisa 90+ menit), timeout 45 menit | Build production hanya untuk rilis. Pengembangan harian memakai satu development build + Metro (tanpa build ulang). Bila kuota habis: tunggu tanggal 1, atau build lokal (`eas build --local`) di Linux/macOS/WSL. Windows tidak didukung untuk build lokal |
+| EAS Update (OTA) | Free | Gratis, tetapi hanya 1.000 pengguna aktif/bulan | Pasti terlewati dengan banyak sekolah | **Tidak dipakai** di v1 |
+| EAS Submit | Free | Gratis | — | — |
+| Akun Expo | Free | Gratis | — | Akun tim/organisasi, bukan akun pribadi developer |
+| Google Play Console | — | **US$25 sekali bayar** (satu-satunya biaya, tidak bisa dihindari) | — | — |
+| Server sekolah | — | Sudah ada | — | Push dikirim dari server sekolah yang sudah berjalan; tidak ada backend pusat |
+
+Aturan: **jangan menambah layanan berbayar** (Sentry berbayar, CodePush/OTA berbayar, backend pusat, paket EAS Starter) tanpa persetujuan. Untuk laporan crash, gunakan Play Console (Android vitals), yang gratis.
+
+## 10. Keputusan & pertanyaan terbuka
+
+Sudah diputuskan (2026-11-28):
+- sesi mobile 90 hari yang bisa dicabut;
+- siswa termuda 15 tahun (bukan aplikasi anak);
+- koreksi absensi ikut dikirim;
+- package id `id.educore.app` final;
+- semua layanan di paket gratis, tanpa OTA (§9.5);
+- closed testing memakai sekolah pilot.
+
+Masih terbuka:
+
+1. **Jenis akun Play Console** (perorangan atau organisasi, §9.2). Biayanya sama, US$25.
+2. **Enhanced push security**: pasang `EXPO_ACCESS_TOKEN` di setiap server sekolah (gratis, mencegah pihak lain mengirim push memakai token perangkat yang bocor)? Usulan: ya, diaktifkan sebelum rilis production.
+3. **Aplikasi iOS** di masa depan? Rancangan ini sudah siap (Expo), tetapi v1 hanya Android (`platforms: ["android"]`). Akun Apple Developer **berbayar** (US$99/tahun), jadi butuh keputusan biaya tersendiri.

@@ -1,0 +1,92 @@
+// Konfigurasi Expo. Native (android/) dibuat ulang dari file ini saat prebuild:
+// jangan edit android/ secara manual.
+//
+// APP_VARIANT:
+//   development → package id ".dev", nama "EduCore (Dev)", HTTP lokal diizinkan
+//   preview     → package id ".preview", untuk internal testing
+//   (kosong)    → production
+//
+// Package id FINAL (disetujui 2026-11-28). Jangan diubah: mengganti package id
+// berarti aplikasi baru di Play Store (pengguna, rating, unduhan hilang).
+
+const VARIANT = process.env.APP_VARIANT || "production";
+const IS_DEV = VARIANT === "development";
+
+const BASE_PACKAGE = "id.educore.app";
+const PACKAGE_SUFFIX = { development: ".dev", preview: ".preview" }[VARIANT] || "";
+const NAME_SUFFIX = { development: " (Dev)", preview: " (Preview)" }[VARIANT] || "";
+
+// Warna dari palet brand (lihat src/theme/tokens.js). Config dibaca oleh Node,
+// jadi nilainya ditulis ulang di sini; samakan bila token berubah.
+const NAVY = "#1B365D";
+const PRIMARY = "#005A9C";
+
+export default {
+  expo: {
+    name: `EduCore${NAME_SUFFIX}`,
+    slug: "educore",
+    scheme: "educore",
+    version: "1.0.0",
+    orientation: "portrait",
+    userInterfaceStyle: "light",
+    icon: "./assets/icon.png",
+    platforms: ["android"],
+    android: {
+      package: `${BASE_PACKAGE}${PACKAGE_SUFFIX}`,
+      adaptiveIcon: {
+        backgroundColor: NAVY,
+        foregroundImage: "./assets/android-icon-foreground.png",
+        backgroundImage: "./assets/android-icon-background.png",
+        monochromeImage: "./assets/android-icon-monochrome.png",
+      },
+      // Hanya izin yang dipakai. POST_NOTIFICATIONS ditambahkan expo-notifications.
+      permissions: [],
+      blockedPermissions: [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+      ],
+    },
+    plugins: [
+      "expo-router",
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          image: "./assets/splash-icon.png",
+          imageWidth: 160,
+          resizeMode: "contain",
+          backgroundColor: NAVY,
+        },
+      ],
+      [
+        "expo-notifications",
+        {
+          icon: "./assets/notification-icon.png",
+          color: PRIMARY,
+          defaultChannel: "absensi",
+        },
+      ],
+      [
+        "expo-build-properties",
+        {
+          android: {
+            // Server sekolah wajib HTTPS. HTTP hanya untuk server lokal saat development.
+            usesCleartextTraffic: IS_DEV,
+          },
+        },
+      ],
+    ],
+    experiments: {
+      typedRoutes: false,
+    },
+    extra: {
+      appVariant: VARIANT,
+      // Diisi otomatis oleh `eas init` (projectId).
+      eas: {},
+    },
+    // Tanpa OTA (expo-updates): paket Free EAS Update hanya 1.000 MAU.
+    // Semua perbaikan dirilis lewat Play Store. Lihat docs/RANCANGAN.md §9.5.
+  },
+};
