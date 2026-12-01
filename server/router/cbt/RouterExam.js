@@ -4,6 +4,7 @@ import pool from "../../config/connection.js";
 import { withTransaction, withQuery } from "../../utils/wrapper.js";
 import { authorize } from "../../middleware/authorize.js";
 import { getActivePeriode } from "../../utils/helper.js";
+import { getActivePeriodeId } from "../../utils/homeroom.js";
 import { computeItemAnalysis } from "../../utils/itemAnalysis.js";
 import { computeExamScoresForStudents } from "../../services/cbt/examScores.js";
 import {
@@ -18,6 +19,39 @@ import {
 } from "../../services/cbt/questionGroup.js";
 
 const router = Router();
+
+// Kelas tiap siswa untuk roster laporan ujian. $2 = periode aktif homebase.
+// Hanya siswa yang terdaftar di periode itu yang masuk, supaya kelas dari
+// periode lama (mis. kelas 8 tahun lalu) tidak membuat siswa tampil dua kali.
+// Tanpa periode aktif, pakai kelas terakhir siswa seperti sebelumnya.
+const STUDENT_CLASS_CTE = `student_class AS (
+          SELECT
+            s.user_id,
+            s.nis,
+            u.full_name,
+            CASE
+              WHEN $2::int IS NULL
+                THEN COALESCE(s.current_class_id, latest_enrollment.class_id)
+              ELSE COALESCE(
+                periode_enrollment.class_id,
+                CASE
+                  WHEN s.current_periode_id = $2::int THEN s.current_class_id
+                END
+              )
+            END AS class_id
+          FROM u_students s
+          JOIN u_users u ON u.id = s.user_id
+          LEFT JOIN u_class_enrollments periode_enrollment
+            ON periode_enrollment.student_id = s.user_id
+           AND periode_enrollment.periode_id = $2::int
+          LEFT JOIN LATERAL (
+            SELECT class_id
+            FROM u_class_enrollments
+            WHERE student_id = s.user_id
+            ORDER BY id DESC
+            LIMIT 1
+          ) AS latest_enrollment ON $2::int IS NULL
+        )`;
 
 const BLOOM_LEVEL_LABELS = {
   1: "Remembering",
@@ -2041,24 +2075,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const attendanceResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        )
+        WITH ${STUDENT_CLASS_CTE}
         SELECT
           sc.user_id as id,
           sc.nis,
@@ -2096,7 +2120,7 @@ router.get(
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     return res.json({
@@ -2322,24 +2346,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const rosterResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        )
+        WITH ${STUDENT_CLASS_CTE}
         SELECT
           sc.user_id as id,
           sc.nis,
@@ -2351,7 +2365,7 @@ router.get(
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     const students = rosterResult.rows;
@@ -2463,24 +2477,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const summaryResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        ),
+        WITH ${STUDENT_CLASS_CTE},
         roster AS (
           SELECT DISTINCT
             sc.user_id,
@@ -2559,7 +2563,7 @@ router.get(
         HAVING COUNT(*) > 0
         ORDER BY class_name ASC, full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     const students = summaryResult.rows.map((row, index) => ({
@@ -2672,24 +2676,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const rosterResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        )
+        WITH ${STUDENT_CLASS_CTE}
         SELECT DISTINCT
           sc.user_id as id,
           sc.nis,
@@ -2705,7 +2699,7 @@ router.get(
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     const students = rosterResult.rows.map((row) => ({
@@ -3594,24 +3588,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const rosterResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        )
+        WITH ${STUDENT_CLASS_CTE}
         SELECT DISTINCT
           sc.user_id as id,
           sc.nis,
@@ -3624,7 +3608,7 @@ router.get(
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     const students = rosterResult.rows;
@@ -3855,24 +3839,14 @@ router.get(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    const rosterPeriodeId = await getActivePeriodeId(
+      pool,
+      examOwner.homebase_id || user.homebase_id,
+    );
+
     const rosterResult = await pool.query(
       `
-        WITH student_class AS (
-          SELECT
-            s.user_id,
-            s.nis,
-            u.full_name,
-            COALESCE(s.current_class_id, latest_enrollment.class_id) AS class_id
-          FROM u_students s
-          JOIN u_users u ON u.id = s.user_id
-          LEFT JOIN LATERAL (
-            SELECT class_id
-            FROM u_class_enrollments
-            WHERE student_id = s.user_id
-            ORDER BY id DESC
-            LIMIT 1
-          ) AS latest_enrollment ON true
-        )
+        WITH ${STUDENT_CLASS_CTE}
         SELECT DISTINCT
           sc.user_id as id,
           sc.nis,
@@ -3885,7 +3859,7 @@ router.get(
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
-      [examId],
+      [examId, rosterPeriodeId],
     );
 
     const students = rosterResult.rows;
