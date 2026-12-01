@@ -24,7 +24,12 @@ const CONFIG = {
   notEducore: env.MOCK_NOT_EDUCORE === "1",
   mobileEnabled: env.MOCK_MOBILE_ENABLED !== "false",
   minAppVersion: env.MOCK_MIN_APP_VERSION || "1.0.0",
-  features: (env.MOCK_FEATURES ?? "attendance_push,academic_report,student_points")
+  // bank_transfer (default) · midtrans · unavailable
+  paymentMode: env.MOCK_PAYMENT_MODE || "bank_transfer",
+  features: (
+    env.MOCK_FEATURES ??
+    "attendance_push,academic_report,student_points,finance_bills,finance_savings"
+  )
     .split(",")
     .map((f) => f.trim())
     .filter(Boolean),
@@ -755,6 +760,200 @@ route("GET", "/api/lms/mobile/points", ({ req, query }) => {
   };
 });
 
+// ----- Keuangan (orang tua) ------------------------------------------------
+
+const MOCK_BANKS = [
+  { id: 1, bank_name: "BSI", account_name: "Yayasan EduCore Demo", account_number: "7123456789", branch: null },
+];
+const SPP_AMOUNT = 350000;
+// Pembayaran yang dibuat lewat aplikasi: `${studentId}:${key}` -> { amount, status }
+const mockPayments = new Map();
+
+function mockBillItems(studentId) {
+  const now = jakartaNow();
+  const thisMonth = Number(now.date.slice(5, 7));
+  const academicIndex = (m) => (m >= 7 ? m - 7 : m + 5);
+  const months = [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6].filter(
+    (m) => academicIndex(m) <= academicIndex(thisMonth),
+  );
+  const make = ({ key, type, title, subtitle, due, paidBefore, pay, cover = 0 }) => {
+    const extra = mockPayments.get(`${studentId}:${key}`);
+    const confirmed = paidBefore;
+    const pending = extra?.status === "pending" ? extra.amount : 0;
+    const remaining = Math.max(due - confirmed, 0);
+    const status =
+      remaining <= 0 ? "paid" : pending > 0 ? "pending" : confirmed > 0 ? "partial" : "unpaid";
+    return {
+      key,
+      type,
+      title,
+      subtitle,
+      amount_due: due,
+      paid_amount: confirmed,
+      remaining_amount: remaining,
+      pending_amount: pending,
+      status,
+      can_pay: remaining > 0 && pending <= 0,
+      allow_partial: type === "other",
+      has_scholarship: cover > 0,
+      scholarship_cover: cover,
+      last_paid_at: confirmed > 0 ? addDays(now.date, -20) : null,
+      pay:
+        type === "spp"
+          ? { item_type: "spp", bill_month: pay, charge_id: null, component_id: null }
+          : { item_type: "other", bill_month: null, charge_id: pay, component_id: null },
+      installments: [],
+    };
+  };
+  const spp = months.map((m, index) =>
+    make({
+      key: `spp-${m}`,
+      type: "spp",
+      title: `SPP ${["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"][m - 1]}`,
+      subtitle: null,
+      due: studentId === 102 ? SPP_AMOUNT - 100000 : SPP_AMOUNT,
+      cover: studentId === 102 ? 100000 : 0,
+      // Bulan-bulan awal sudah lunas, dua bulan terakhir belum.
+      paidBefore: index < months.length - 2 ? (studentId === 102 ? SPP_AMOUNT - 100000 : SPP_AMOUNT) : 0,
+      pay: m,
+    }),
+  );
+  const other = [
+    make({ key: "other-11", type: "other", title: "Uang Kegiatan", subtitle: "Study tour semester 1", due: 750000, paidBefore: 250000, pay: 11 }),
+    make({ key: "other-12", type: "other", title: "Seragam", subtitle: null, due: 450000, paidBefore: 450000, pay: 12 }),
+  ];
+  return [...spp, ...other];
+}
+
+route("GET", "/api/finance/mobile/bills", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const items = mockBillItems(student.id);
+  const sum = (field) => items.reduce((total, item) => total + item[field], 0);
+  const count = (status) => items.filter((item) => item.status === status).length;
+  return {
+    status: 200,
+    body: {
+      student: studentSummary(student),
+      periode_name: "2026/2027",
+      payment: {
+        mode: CONFIG.paymentMode,
+        bank_accounts: CONFIG.paymentMode === "bank_transfer" ? MOCK_BANKS : [],
+      },
+      summary: {
+        total_due: sum("amount_due"),
+        total_paid: sum("paid_amount"),
+        total_remaining: sum("remaining_amount"),
+        paid_count: count("paid"),
+        partial_count: count("partial"),
+        pending_count: count("pending"),
+        unpaid_count: count("unpaid"),
+      },
+      items,
+    },
+  };
+});
+
+route("POST", "/api/finance/mobile/payments", ({ req, body }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const input = body || {};
+  const query = new URLSearchParams({ student_id: String(input.student_id ?? "") });
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  if (CONFIG.paymentMode === "unavailable") {
+    return { status: 400, body: { message: "Metode pembayaran belum dikonfigurasi untuk satuan siswa ini" } };
+  }
+  const item = mockBillItems(student.id).find((entry) =>
+    input.item_type === "spp"
+      ? entry.pay.bill_month === Number(input.bill_month)
+      : entry.pay.charge_id === Number(input.charge_id),
+  );
+  if (!item) return { status: 404, body: { message: "Tagihan tidak ditemukan" } };
+  if (!item.can_pay) {
+    return {
+      status: 400,
+      body: { message: "Masih ada pembayaran yang menunggu proses untuk tagihan ini. Selesaikan atau tunggu status sebelumnya terlebih dahulu" },
+    };
+  }
+  const amount = item.allow_partial && input.payment_amount ? Number(input.payment_amount) : item.remaining_amount;
+  if (!(amount > 0)) return { status: 400, body: { message: "Nominal pembayaran tidak valid" } };
+  if (amount > item.remaining_amount) {
+    return { status: 400, body: { message: "Nominal pembayaran melebihi sisa tagihan" } };
+  }
+
+  if (CONFIG.paymentMode === "bank_transfer") {
+    const proof = input.__files?.proof_file;
+    if (!proof || !Number(input.bank_account_id)) {
+      return { status: 400, body: { message: "Pilih rekening bank dan unggah bukti transfer terlebih dahulu" } };
+    }
+    if (!String(proof.type).startsWith("image/")) {
+      return { status: 400, body: { message: "Bukti transfer harus berupa foto." } };
+    }
+  }
+
+  mockPayments.set(`${student.id}:${item.key}`, { amount, status: "pending" });
+  const paymentId = mockPayments.size + 1000;
+  return {
+    status: 201,
+    body:
+      CONFIG.paymentMode === "midtrans"
+        ? {
+            message: "Transaksi Midtrans berhasil dibuat",
+            payment_id: paymentId,
+            method: "midtrans",
+            redirect_url: `https://app.sandbox.midtrans.com/snap/v4/redirection/mock-${paymentId}`,
+          }
+        : {
+            message: "Bukti transfer berhasil dikirim dan menunggu verifikasi",
+            payment_id: paymentId,
+            method: "bank_transfer",
+            redirect_url: null,
+          },
+  };
+});
+
+route("GET", "/api/finance/mobile/savings", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const today = jakartaNow().date;
+  const transactions = [
+    { type: "deposit", amount: 50000, description: "Setoran mingguan" },
+    { type: "deposit", amount: 75000, description: "Setoran mingguan" },
+    { type: "withdrawal", amount: 40000, description: "Beli buku" },
+    { type: "deposit", amount: 50000, description: null },
+  ].map((tx, index) => ({
+    id: student.id * 100 + index,
+    ...tx,
+    date: addDays(today, -(index * 7 + 2)),
+    processed_by: "Bu Sari (Wali kelas)",
+    created_at: `${addDays(today, -(index * 7 + 2))}T02:00:00.000Z`,
+  }));
+  const total = (type) => transactions.filter((t) => t.type === type).reduce((s, t) => s + t.amount, 0);
+  return {
+    status: 200,
+    body: {
+      student: studentSummary(student),
+      periode_name: "2026/2027",
+      summary: {
+        balance: total("deposit") - total("withdrawal"),
+        total_deposit: total("deposit"),
+        total_withdrawal: total("withdrawal"),
+        deposit_count: transactions.filter((t) => t.type === "deposit").length,
+        withdrawal_count: transactions.filter((t) => t.type === "withdrawal").length,
+      },
+      transactions,
+    },
+  };
+});
+
 // ----- Simulasi (bukan bagian kontrak) -------------------------------------
 
 route("GET", "/__mock", () => ({
@@ -845,16 +1044,44 @@ route("POST", "/__mock/revoke-all", () => {
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
+// multipart/form-data sederhana: field teks jadi string, file jadi
+// { filename, type, size } di body.__files (isi file tidak disimpan).
+const parseMultipart = (buffer, boundary) => {
+  const body = { __files: {} };
+  const text = buffer.toString("latin1");
+  for (const part of text.split(`--${boundary}`)) {
+    const headerEnd = part.indexOf("\r\n\r\n");
+    if (headerEnd < 0) continue;
+    const headers = part.slice(0, headerEnd);
+    const name = /name="([^"]+)"/.exec(headers)?.[1];
+    if (!name) continue;
+    const value = part.slice(headerEnd + 4).replace(/\r\n$/, "");
+    const filename = /filename="([^"]*)"/.exec(headers)?.[1];
+    if (filename !== undefined) {
+      const type = /Content-Type:\s*([^\r\n]+)/i.exec(headers)?.[1] || "application/octet-stream";
+      body.__files[name] = { filename, type, size: Buffer.byteLength(value, "latin1") };
+    } else {
+      body[name] = Buffer.from(value, "latin1").toString("utf8");
+    }
+  }
+  return body;
+};
+
 const readBody = (req) =>
   new Promise((resolve) => {
-    let raw = "";
+    const chunks = [];
     req.on("data", (chunk) => {
-      raw += chunk;
+      chunks.push(chunk);
     });
     req.on("end", () => {
-      if (!raw) return resolve(null);
+      const buffer = Buffer.concat(chunks);
+      if (buffer.length === 0) return resolve(null);
+      const boundary = /multipart\/form-data;\s*boundary=(?:"([^"]+)"|([^;]+))/i.exec(
+        req.headers["content-type"] || "",
+      );
+      if (boundary) return resolve(parseMultipart(buffer, boundary[1] || boundary[2]));
       try {
-        resolve(JSON.parse(raw));
+        resolve(JSON.parse(buffer.toString("utf8")));
       } catch {
         resolve(undefined);
       }

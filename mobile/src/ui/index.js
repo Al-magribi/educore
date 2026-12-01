@@ -10,6 +10,7 @@ export { default as OfflineBanner } from "./OfflineBanner";
 export { default as SchoolLogo } from "./SchoolLogo";
 export { default as Screen } from "./Screen";
 export { default as ScreenHeader } from "./ScreenHeader";
+export { default as SegmentedSwitch } from "./SegmentedSwitch";
 export { default as Skeleton, SkeletonBlock } from "./Skeleton";
 export { EmptyState, ErrorState } from "./StateView";
 export { ATTENDANCE_STATUS, default as StatusBadge, getStatusMeta } from "./StatusBadge";

@@ -10,6 +10,7 @@ import { getToken } from "../../storage/authToken";
 import { academicApi } from "../academic/api";
 import { attendanceApi } from "../attendance/api";
 import { authApi } from "../auth/api";
+import { financeApi } from "../finance/api";
 import { ROLE_DENIED_MESSAGE } from "../auth/roles";
 import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
@@ -143,7 +144,13 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(store.getState().school).toMatchObject({
       status: "selected",
       school: { name: "SMA EduCore Demo" },
-      features: ["attendance_push", "academic_report", "student_points"],
+      features: [
+        "attendance_push",
+        "academic_report",
+        "student_points",
+        "finance_bills",
+        "finance_savings",
+      ],
     });
   });
 
@@ -234,6 +241,55 @@ describe("alur aplikasi terhadap mock server", () => {
     });
     expect(forStudent.error).toMatchObject({ status: 403 });
     await studentStore.dispatch(signOut());
+  });
+
+  it("orang tua: tagihan, bayar dengan bukti transfer, tabungan", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+
+    const bills = await run(store, financeApi.endpoints.getBills, { studentId: 101 }).unwrap();
+    expect(bills.payment.mode).toBe("bank_transfer");
+    expect(bills.payment.bank_accounts.length).toBeGreaterThan(0);
+    const target = bills.items.find((item) => item.type === "other" && item.can_pay);
+    expect(target.allow_partial).toBe(true);
+
+    // Tanpa bukti → ditolak server.
+    const noProof = await store.dispatch(
+      financeApi.endpoints.createPayment.initiate({
+        studentId: 101,
+        pay: target.pay,
+        amount: 100000,
+        bankAccountId: bills.payment.bank_accounts[0].id,
+      }),
+    );
+    expect(noProof.error).toMatchObject({ status: 400 });
+
+    const paid = await store
+      .dispatch(
+        financeApi.endpoints.createPayment.initiate({
+          studentId: 101,
+          pay: target.pay,
+          amount: 100000,
+          bankAccountId: bills.payment.bank_accounts[0].id,
+          notes: "uji",
+          proof: new File([new Uint8Array([1, 2, 3])], "bukti.jpg", { type: "image/jpeg" }),
+        }),
+      )
+      .unwrap();
+    expect(paid).toMatchObject({ method: "bank_transfer", redirect_url: null });
+
+    const after = await run(store, financeApi.endpoints.getBills, { studentId: 101 }).unwrap();
+    const updated = after.items.find((item) => item.key === target.key);
+    expect(updated).toMatchObject({ status: "pending", pending_amount: 100000, can_pay: false });
+
+    const savings = await run(store, financeApi.endpoints.getSavings, { studentId: 101 }).unwrap();
+    expect(savings.summary.balance).toBe(
+      savings.summary.total_deposit - savings.summary.total_withdrawal,
+    );
+
+    const denied = await run(store, financeApi.endpoints.getBills, { studentId: 103 });
+    expect(denied.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
   });
 
   it("notifikasi: halaman berikutnya, tandai dibaca, badge berkurang", async () => {

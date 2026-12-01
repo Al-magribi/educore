@@ -17,6 +17,9 @@ export default function MenuLayout() {
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="academic" options={{ title: "Laporan Akademik" }} />
       <Stack.Screen name="points" options={{ title: "Poin Siswa" }} />
+      <Stack.Screen name="bills" options={{ title: "Pembayaran" }} />
+      <Stack.Screen name="pay" options={{ title: "Bayar Tagihan" }} />
+      <Stack.Screen name="savings" options={{ title: "Tabungan" }} />
     </Stack>
   );
 }

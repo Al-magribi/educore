@@ -69,6 +69,16 @@ export default {
         },
       ],
       [
+        // Bukti transfer dipilih dari galeri (Photo Picker Android, tanpa izin).
+        // Kamera & mikrofon tidak dipakai, jadi izinnya diblokir.
+        "expo-image-picker",
+        {
+          photosPermission: "Izinkan EduCore memilih foto bukti transfer.",
+          cameraPermission: false,
+          microphonePermission: false,
+        },
+      ],
+      [
         "expo-build-properties",
         {
           android: {

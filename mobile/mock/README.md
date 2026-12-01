@@ -36,6 +36,7 @@ Data absensi dibuat deterministik per siswa dan tanggal (Sabtu/Minggu = libur). 
 - `GET /api/mobile/notifications?cursor=&limit=`, `POST /api/mobile/notifications/read`
 - `GET /api/lms/mobile/home`, `GET /api/lms/mobile/attendance?student_id=&month=YYYY-MM`
 - `GET /api/lms/mobile/academic-report?student_id=&month=1..12`, `GET /api/lms/mobile/points?student_id=` (orang tua; menu tab Menu)
+- `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` (JSON atau multipart dengan `proof_file`), `GET /api/finance/mobile/savings?student_id=`
 
 ## Simulasi
 
@@ -57,4 +58,5 @@ Mock belum mengirim push sungguhan ke HP. Push diuji ke server staging setelah `
 | `MOCK_MOBILE_ENABLED=false` | "Sekolah ini belum mendukung aplikasi EduCore" |
 | `MOCK_MIN_APP_VERSION=9.0.0` | "Perbarui aplikasi EduCore untuk melanjutkan" |
 | `MOCK_NOT_EDUCORE=1` | "Domain ini bukan server EduCore" |
-| `MOCK_FEATURES=` | Daftar `mobile.features` (koma). Default `attendance_push,academic_report,student_points`. Kosong = sembunyikan fitur (tab Menu ikut hilang) |
+| `MOCK_PAYMENT_MODE` | Cara bayar sekolah: `bank_transfer` (default), `midtrans`, `unavailable` |
+| `MOCK_FEATURES=` | Daftar `mobile.features` (koma). Default `attendance_push,academic_report,student_points,finance_bills,finance_savings`. Kosong = sembunyikan fitur (tab Menu ikut hilang) |

@@ -223,7 +223,8 @@ Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` d
 |---|---|---|---|---|
 | 1 | Laporan Akademik | `academic_report` | `GET /api/lms/mobile/academic-report?student_id=&month=1..12` | `feature/lms` |
 | 1 | Poin Siswa | `student_points` | `GET /api/lms/mobile/points?student_id=` | `feature/lms` |
-| 2 | Keuangan: Pembayaran (lihat + bayar Midtrans/transfer), Laporan Tabungan | — | `/api/finance/mobile/*` | `feature/finance` |
+| 2 | Keuangan → Pembayaran (lihat + bayar) | `finance_bills` | `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` | `feature/finance` |
+| 2 | Keuangan → Laporan Tabungan | `finance_savings` | `GET /api/finance/mobile/savings?student_id=` | `feature/finance` |
 | 3 | Laporan Tahfiz | — | `/api/tahfiz/mobile/*` | `feature/tahfiz` |
 | 4 | Database siswa (lihat + edit) | — | `/api/database/mobile/*` | `feature/db` |
 
@@ -257,6 +258,43 @@ Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang
 ```
 
 Nilai yang belum ada dikirim `null` (bukan `0`) supaya aplikasi bisa menampilkan "–".
+
+**Keuangan** (tahap 2). Cara bayar mengikuti pengaturan sekolah, sama dengan website: `midtrans` (aplikasi membuka `redirect_url` Snap di browser; status diperbarui webhook Midtrans yang sudah ada) atau `bank_transfer` (pilih rekening + foto bukti dari galeri, diverifikasi admin keuangan). SPP dibayar sebesar sisa tagihan; tagihan lain boleh dicicil (`payment_amount`). Selalu di periode aktif.
+
+```jsonc
+// GET /api/finance/mobile/bills?student_id=101
+{ "student": { "id": 101, "full_name": "...", "nis": "...", "class_name": "..." },
+  "periode_name": "2026/2027",
+  "payment": { "mode": "bank_transfer", // midtrans | bank_transfer | unavailable
+               "bank_accounts": [ { "id": 1, "bank_name": "BSI", "account_name": "...", "account_number": "...", "branch": null } ] },
+  "summary": { "total_due": 0, "total_paid": 0, "total_remaining": 0,
+               "paid_count": 0, "partial_count": 0, "pending_count": 0, "unpaid_count": 0 },
+  "items": [ {
+    "key": "spp-7", "type": "spp", "title": "SPP Juli", "subtitle": null,
+    "amount_due": 350000, "paid_amount": 0, "remaining_amount": 350000, "pending_amount": 0,
+    "status": "unpaid", // paid | partial | pending (menunggu verifikasi) | unpaid
+    "can_pay": true, "allow_partial": false,
+    "has_scholarship": false, "scholarship_cover": 0, "last_paid_at": null,
+    "pay": { "item_type": "spp", "bill_month": 7, "charge_id": null, "component_id": null }, // dikirim balik ke POST
+    "installments": [ { "date": "2026-11-02", "amount": 250000, "reference_no": null } ]
+  } ],
+  "notice": "..." /* hanya bila siswa belum punya kelas di periode aktif */ }
+
+// POST /api/finance/mobile/payments
+// JSON (midtrans) atau multipart (bank_transfer, file di field proof_file, harus gambar):
+// { student_id, item_type, bill_month?, charge_id?, component_id?, payment_amount?, bank_account_id?, notes? }
+{ "message": "...", "payment_id": 55, "method": "midtrans", "redirect_url": "https://app.midtrans.com/snap/..." }
+// Error 400 dengan message dari server (sudah lunas, masih ada pembayaran pending, nominal melebihi sisa, dst).
+
+// GET /api/finance/mobile/savings?student_id=101
+{ "student": { /* ... */ }, "periode_name": "2026/2027",
+  "summary": { "balance": 135000, "total_deposit": 175000, "total_withdrawal": 40000, "deposit_count": 3, "withdrawal_count": 1 },
+  "transactions": [ { "id": 9, "type": "deposit", "amount": 50000, "date": "2026-11-28",
+                      "description": null, "processed_by": "Bu Sari", "created_at": "2026-11-28T02:00:00.000Z" } ],
+  "notice": "..." /* bila periode/kelas aktif belum ada */ }
+```
+
+Di semua endpoint Keuangan, `student_id` yang bukan anak sendiri dibalas `403`. Endpoint web lama diam-diam memakai anak pertama; endpoint mobile tidak.
 
 ## 5. Notifikasi absensi datang & pulang
 

@@ -1,9 +1,9 @@
 // Poin Siswa (orang tua): ringkasan, riwayat catatan, dan aturan poin sekolah,
 // setara menu "Poin Siswa" di website.
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 
-import { colors, radius, spacing, touchTarget } from "../../theme/tokens";
+import { colors, spacing } from "../../theme/tokens";
 import {
   AppText,
   Card,
@@ -11,6 +11,7 @@ import {
   EmptyState,
   ErrorState,
   Screen,
+  SegmentedSwitch,
   Skeleton,
 } from "../../ui";
 import { useChildren } from "../attendance/useChildren";
@@ -22,29 +23,6 @@ const VIEWS = [
   { key: "history", label: "Riwayat" },
   { key: "rules", label: "Aturan poin" },
 ];
-
-function ViewSwitch({ value, onChange }) {
-  return (
-    <View style={styles.switch} accessibilityRole="tablist">
-      {VIEWS.map((view) => {
-        const active = view.key === value;
-        return (
-          <Pressable
-            key={view.key}
-            onPress={() => onChange(view.key)}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: active }}
-            style={[styles.switchItem, active && styles.switchItemActive]}
-          >
-            <AppText variant="label" style={{ color: active ? colors.onDark : colors.navy }}>
-              {view.label}
-            </AppText>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
 
 function SummaryCard({ data }) {
   const { summary } = data;
@@ -153,7 +131,7 @@ export default function PointsScreen() {
     body = (
       <>
         <SummaryCard data={data} />
-        <ViewSwitch value={view} onChange={setView} />
+        <SegmentedSwitch options={VIEWS} value={view} onChange={setView} />
         {view === "history" ? (
           data.entries.length === 0 ? (
             <EmptyState
@@ -216,23 +194,6 @@ const styles = StyleSheet.create({
   summary: { gap: spacing.md },
   summaryRow: { flexDirection: "row", gap: spacing.md },
   summaryItem: { flex: 1, gap: 2 },
-  switch: {
-    flexDirection: "row",
-    padding: spacing.xs,
-    gap: spacing.xs,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  switchItem: {
-    flex: 1,
-    minHeight: touchTarget - spacing.sm,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.sm,
-  },
-  switchItemActive: { backgroundColor: colors.navy },
   list: { gap: spacing.md },
   ruleBlock: { gap: spacing.md },
   ruleCard: { gap: spacing.sm },

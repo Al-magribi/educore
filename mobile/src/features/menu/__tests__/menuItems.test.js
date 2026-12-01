@@ -1,10 +1,24 @@
 import { MENU_ITEMS, visibleMenuItems } from "../menuItems";
 
-const ALL = ["attendance_push", "academic_report", "student_points"];
+const ALL = [
+  "attendance_push",
+  "academic_report",
+  "student_points",
+  "finance_bills",
+  "finance_savings",
+];
 
 describe("visibleMenuItems", () => {
   it("menampilkan menu orang tua yang fiturnya ada di server", () => {
     const keys = visibleMenuItems({ role: "parent", features: ALL }).map((i) => i.key);
+    expect(keys).toEqual(["academic", "points", "bills", "savings"]);
+  });
+
+  it("produk tanpa finance tidak menampilkan menu keuangan", () => {
+    const keys = visibleMenuItems({
+      role: "parent",
+      features: ["academic_report", "student_points"],
+    }).map((i) => i.key);
     expect(keys).toEqual(["academic", "points"]);
   });
 

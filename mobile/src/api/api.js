@@ -22,7 +22,16 @@ export const api = createApi({
     },
     appVersion: APP_VERSION,
   }),
-  tagTypes: ["Me", "Home", "Attendance", "Notifications", "Academic", "Points"],
+  tagTypes: [
+    "Me",
+    "Home",
+    "Attendance",
+    "Notifications",
+    "Academic",
+    "Points",
+    "Bills",
+    "Savings",
+  ],
   // Aplikasi selalu online: data diambil ulang saat kembali ke foreground
   // atau saat koneksi pulih (lihat setupAppListeners di store.js).
   refetchOnFocus: true,
