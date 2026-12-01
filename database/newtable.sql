@@ -83,6 +83,82 @@ ON u_parent_students(parent_user_id, homebase_id);
 CREATE INDEX idx_parent_students_homebase
 ON u_parent_students(homebase_id);
 
+-- APLIKASI ANDROID SISWA & ORANG TUA (mobile/docs/RANCANGAN.md §6)
+-- Database lama: jalankan database/patches/20261201_mobile_app.sql.
+-- Sesi login aplikasi 90 hari yang bisa dicabut.
+CREATE TABLE u_mobile_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id integer NOT NULL REFERENCES u_users(id) ON DELETE CASCADE,
+    device_name text,
+    app_version text,
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    last_seen_at timestamptz NOT NULL DEFAULT NOW(),
+    expires_at timestamptz NOT NULL,
+    revoked_at timestamptz
+);
+
+CREATE INDEX idx_u_mobile_sessions_user
+ON u_mobile_sessions(user_id) WHERE revoked_at IS NULL;
+
+-- Token push Expo per perangkat, terikat ke sesi.
+CREATE TABLE u_mobile_devices (
+    id BIGSERIAL PRIMARY KEY,
+    user_id integer NOT NULL REFERENCES u_users(id) ON DELETE CASCADE,
+    session_id UUID REFERENCES u_mobile_sessions(id) ON DELETE SET NULL,
+    expo_push_token text NOT NULL UNIQUE,
+    platform text NOT NULL DEFAULT 'android',
+    app_version text,
+    device_name text,
+    is_active boolean NOT NULL DEFAULT TRUE,
+    last_seen_at timestamptz NOT NULL DEFAULT NOW(),
+    created_at timestamptz NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_u_mobile_devices_user
+ON u_mobile_devices(user_id) WHERE is_active;
+
+CREATE INDEX idx_u_mobile_devices_session
+ON u_mobile_devices(session_id);
+
+-- Inbox notifikasi aplikasi, idempoten per (user_id, category, ref_key).
+CREATE TABLE u_mobile_notifications (
+    id BIGSERIAL PRIMARY KEY,
+    user_id integer NOT NULL REFERENCES u_users(id) ON DELETE CASCADE,
+    category text NOT NULL,
+    ref_key text NOT NULL,
+    title text NOT NULL,
+    body text NOT NULL,
+    data jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT NOW(),
+    read_at timestamptz,
+    UNIQUE (user_id, category, ref_key)
+);
+
+CREATE INDEX idx_u_mobile_notifications_user
+ON u_mobile_notifications(user_id, created_at DESC);
+
+-- Ganti kata sandi / nonaktifkan akun -> cabut semua sesi aplikasi user itu.
+CREATE OR REPLACE FUNCTION u_mobile_revoke_on_user_change()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.password IS DISTINCT FROM OLD.password
+       OR (NEW.is_active = FALSE AND OLD.is_active IS DISTINCT FROM FALSE) THEN
+        UPDATE u_mobile_sessions SET revoked_at = NOW()
+        WHERE user_id = NEW.id AND revoked_at IS NULL;
+        UPDATE u_mobile_devices SET is_active = FALSE
+        WHERE user_id = NEW.id AND is_active;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_u_users_mobile_revoke
+AFTER UPDATE OF password, is_active ON u_users
+FOR EACH ROW
+EXECUTE FUNCTION u_mobile_revoke_on_user_change();
+
 -- SYSTEM LOGS (Dari table logs newtable)
 CREATE TABLE sys_logs (
     id SERIAL PRIMARY KEY,
