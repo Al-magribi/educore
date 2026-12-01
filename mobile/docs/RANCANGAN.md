@@ -226,7 +226,7 @@ Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` d
 | 2 | Keuangan → Pembayaran (lihat + bayar) | `finance_bills` | `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` | `feature/finance` |
 | 2 | Keuangan → Laporan Tabungan | `finance_savings` | `GET /api/finance/mobile/savings?student_id=` | `feature/finance` |
 | 3 | Laporan Tahfiz | `tahfiz_report` | `GET /api/tahfiz/mobile/report?student_id=` | `feature/tahfiz` |
-| 4 | Database siswa (lihat + edit) | — | `/api/database/mobile/*` | `feature/db` |
+| 4 | Database siswa (lihat + edit) | `student_profile` | `GET`/`PUT /api/database/mobile/student?student_id=` | `feature/db` |
 
 Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang sama dengan §4.4.
 
@@ -312,6 +312,27 @@ Di semua endpoint Keuangan, `student_id` yang bukan anak sendiri dibalas `403`. 
                  "fluency": "A", "tajweed": "B", "note": null, "recorded_by": "Ust. Hasan" } ],
   "notice": "..." /* bila belum ada data siswa di periode aktif */ }
 ```
+
+**Data Siswa** (tahap 4). `updateStudentProfileData` milik web menimpa semua kolom, jadi endpoint mobile **menggabungkan** perubahan dengan data lama: hanya field di `profile` yang berubah, `siblings` diganti hanya bila dikirim. Aplikasi versi lama yang belum mengenal field baru tidak akan menghapusnya. Validasi: NIK 16 digit, telepon 8–15 digit, tanggal `YYYY-MM-DD`, nama saudara wajib.
+
+```jsonc
+// GET /api/database/mobile/student?student_id=101
+{ "student": { "id": 101, "full_name": "...", "nis": "...", "class_name": "8A" },
+  "school": { "education_unit": "...", "academic_year": "2026/2027", "class_name": "8A", "grade_name": "8" },
+  "completion": { "percent": 75, "complete": false },
+  "profile": { "full_name": "...", "gender": "L", "nis": "...", "nisn": null, "birth_place": "Medan",
+               "birth_date": "2012-05-03", "height": "140", "weight": null, "head_circumference": null,
+               "order_number": "1", "siblings_count": "2", "postal_code": null, "address": null,
+               "father_name": "...", "father_nik": null, "father_birth_place": null, "father_birth_date": null, "father_phone": null,
+               "mother_name": "...", "mother_nik": null, "mother_birth_place": null, "mother_birth_date": null, "mother_phone": null },
+  "siblings": [ { "name": "Rina", "gender": "P", "birth_date": "2015-06-01" } ] }
+
+// PUT /api/database/mobile/student?student_id=101
+// Body: { "profile": { "height": "145" }, "siblings": [ ... ] /* opsional */ }
+// Respons: { "message": "Data siswa berhasil diperbarui.", ...sama dengan GET }
+```
+
+Dokumen siswa (unggah/unduh berkas di form web) belum ada di aplikasi.
 
 ## 5. Notifikasi absensi datang & pulang
 

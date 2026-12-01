@@ -16,6 +16,7 @@ import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
 import { notificationsApi } from "../notifications/api";
 import { pointsApi } from "../points/api";
+import { profileApi } from "../profile/api";
 import { tahfizApi } from "../tahfiz/api";
 import { schoolApi } from "../school/api";
 import { evaluateAppInfo } from "../school/appInfo";
@@ -152,6 +153,7 @@ describe("alur aplikasi terhadap mock server", () => {
         "finance_bills",
         "finance_savings",
         "tahfiz_report",
+        "student_profile",
       ],
     });
   });
@@ -312,6 +314,40 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(report.summary.completion_percent).toBeLessThanOrEqual(100);
 
     const alumni = await run(store, tahfizApi.endpoints.getTahfizReport, { studentId: 104 });
+    expect(alumni.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
+  });
+
+  it("orang tua: data siswa, ubah sebagian tanpa menghapus field lain", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+
+    const before = await run(store, profileApi.endpoints.getStudentProfile, {
+      studentId: 102,
+    }).unwrap();
+    expect(before.profile.birth_place).toBe("Medan");
+
+    const saved = await store
+      .dispatch(
+        profileApi.endpoints.updateStudentProfile.initiate({
+          studentId: 102,
+          profile: { height: "150" },
+        }),
+      )
+      .unwrap();
+    expect(saved.profile.height).toBe("150");
+    expect(saved.profile.birth_place).toBe("Medan");
+    expect(saved.siblings).toEqual(before.siblings);
+
+    const invalid = await store.dispatch(
+      profileApi.endpoints.updateStudentProfile.initiate({
+        studentId: 102,
+        profile: { father_nik: "123" },
+      }),
+    );
+    expect(invalid.error).toMatchObject({ status: 400 });
+
+    const alumni = await run(store, profileApi.endpoints.getStudentProfile, { studentId: 104 });
     expect(alumni.error).toMatchObject({ status: 403 });
     await store.dispatch(signOut());
   });

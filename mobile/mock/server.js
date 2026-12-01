@@ -28,7 +28,7 @@ const CONFIG = {
   paymentMode: env.MOCK_PAYMENT_MODE || "bank_transfer",
   features: (
     env.MOCK_FEATURES ??
-    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report"
+    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report,student_profile"
   )
     .split(",")
     .map((f) => f.trim())
@@ -1034,6 +1034,88 @@ route("GET", "/api/tahfiz/mobile/report", ({ req, query }) => {
       records,
     },
   };
+});
+
+// ----- Data Siswa (orang tua) ---------------------------------------------
+
+const PROFILE_KEYS = [
+  "full_name", "gender", "nis", "nisn", "birth_place", "birth_date", "height", "weight",
+  "head_circumference", "order_number", "siblings_count", "postal_code", "address",
+  "father_name", "father_nik", "father_birth_place", "father_birth_date", "father_phone",
+  "mother_name", "mother_nik", "mother_birth_place", "mother_birth_date", "mother_phone",
+];
+const profiles = new Map(); // studentId -> { profile, siblings }
+
+function mockProfile(student) {
+  if (!profiles.has(student.id)) {
+    const empty = Object.fromEntries(PROFILE_KEYS.map((key) => [key, null]));
+    profiles.set(student.id, {
+      profile: {
+        ...empty,
+        full_name: student.full_name,
+        gender: student.gender,
+        nis: student.nis,
+        birth_place: "Medan",
+        birth_date: "2011-04-12",
+        father_name: "Budi Santoso",
+        mother_name: student.id === 101 ? null : "Rahmawati",
+      },
+      siblings: student.id === 101 ? [] : [{ name: "Fajar", gender: "L", birth_date: "2014-02-01" }],
+    });
+  }
+  const data = profiles.get(student.id);
+  const p = data.profile;
+  const required = [p.nis, p.full_name, p.gender, p.birth_place, p.birth_date, p.father_name, p.mother_name];
+  const filled = required.filter(Boolean).length + (data.siblings.length > 0 ? 1 : 0);
+  const percent = Math.round((filled / (required.length + 1)) * 100);
+  return {
+    student: studentSummary(student),
+    school: {
+      education_unit: SCHOOL.name,
+      academic_year: "2026/2027",
+      class_name: student.class_name,
+      grade_name: null,
+    },
+    completion: { percent, complete: percent === 100 },
+    profile: { ...p },
+    siblings: data.siblings.map((item) => ({ ...item })),
+  };
+}
+
+route("GET", "/api/database/mobile/student", ({ req, query }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+  return { status: 200, body: mockProfile(student) };
+});
+
+route("PUT", "/api/database/mobile/student", ({ req, query, body }) => {
+  const auth = authorize(req, ["parent"]);
+  if (!auth.user) return auth;
+  const { student, error } = requireChild(auth, query);
+  if (error) return error;
+
+  const data = profiles.get(student.id) ?? (mockProfile(student), profiles.get(student.id));
+  const changes = body?.profile && typeof body.profile === "object" ? body.profile : {};
+  const next = { ...data.profile };
+  for (const key of PROFILE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(changes, key)) {
+      next[key] = changes[key] === "" ? null : changes[key];
+    }
+  }
+  if (!next.full_name) next.full_name = data.profile.full_name;
+  for (const key of ["father_nik", "mother_nik"]) {
+    if (next[key] && !/^d{16}$/.test(next[key])) {
+      return { status: 400, body: { message: "NIK harus 16 digit angka." } };
+    }
+  }
+  const siblings = Array.isArray(body?.siblings) ? body.siblings : data.siblings;
+  if (siblings.some((item) => !String(item?.name ?? "").trim())) {
+    return { status: 400, body: { message: "Nama saudara wajib diisi." } };
+  }
+  profiles.set(student.id, { profile: next, siblings });
+  return { status: 200, body: { message: "Data siswa berhasil diperbarui.", ...mockProfile(student) } };
 });
 
 // ----- Simulasi (bukan bagian kontrak) -------------------------------------
