@@ -8,6 +8,15 @@ import {
   enrichDomainProfiles,
   findDomainRole,
 } from "./domainProfiles.js";
+import {
+  MOBILE_ROLES,
+  MOBILE_ROLE_DENIED_MESSAGE,
+  createMobileSession,
+  isMobileClient,
+  readRequestToken,
+  revokeMobileSession,
+} from "../mobile/sessions.js";
+import { mobileAppEnabledByEnv, mobileSchemaReady } from "../../services/push/index.js";
 
 // File ini milik main. Data login khusus domain (tendik, piket, penugasan,
 // musyrif, keuangan) ditambahkan lewat server/router/<domain>/authProfile.js,
@@ -146,6 +155,21 @@ router.post(
       return res.status(401).json({ message: "Password salah." });
     }
 
+    // Aplikasi Android (mobile/docs/RANCANGAN.md §4.2): hanya siswa & orang tua,
+    // dan hanya bila server sekolah sudah siap (patch 20261201_mobile_app.sql).
+    const fromMobileApp = isMobileClient(req);
+    if (fromMobileApp) {
+      if (!MOBILE_ROLES.includes(user.role)) {
+        return res.status(403).json({ message: MOBILE_ROLE_DENIED_MESSAGE });
+      }
+      if (!mobileAppEnabledByEnv() || !(await mobileSchemaReady(client))) {
+        return res.status(503).json({
+          message:
+            "Sekolah ini belum mendukung aplikasi EduCore. Silakan gunakan website sekolah.",
+        });
+      }
+    }
+
     // 4. Ambil Data Spesifik Berdasarkan Role
     let roleData = {};
 
@@ -267,9 +291,13 @@ router.post(
     }
 
     // 5. Generate Token
-    const token = jwt.sign({ id: user.id, role: user.role }, process.env.JWT, {
-      expiresIn: "7d",
-    });
+    // Web: 7 hari di cookie. Aplikasi: sesi 90 hari yang bisa dicabut, token
+    // dikirim di body dan dipakai sebagai Bearer.
+    const token = fromMobileApp
+      ? (await createMobileSession(client, { user, req })).token
+      : jwt.sign({ id: user.id, role: user.role }, process.env.JWT, {
+          expiresIn: "7d",
+        });
 
     res.cookie("token", token, {
       httpOnly: true,
@@ -291,6 +319,7 @@ router.post(
     return res.status(200).json({
       message: "Login berhasil",
       user: payload, // data user + profil role + data domain
+      ...(fromMobileApp ? { token } : {}),
     });
   }),
 );
@@ -433,22 +462,26 @@ router.get(
 router.post(
   "/logout",
   withTransaction(async (req, res, client) => {
-    const token = req.cookies.token;
+    // Web memakai cookie, aplikasi memakai Authorization: Bearer.
+    const token = readRequestToken(req);
+    let decoded = null;
     if (token) {
       try {
-        const decoded = jwt.verify(
-          token,
-          process.env.JWT_SECRET || process.env.JWT,
-        );
-
-        // Catat log
-        await client.query(
-          `INSERT INTO sys_logs (user_id, action, ip_address, browser) VALUES ($1, 'logout', $2, $3)`,
-          [decoded.id, req.ip, req.headers["user-agent"]],
-        );
+        decoded = jwt.verify(token, process.env.JWT_SECRET || process.env.JWT);
       } catch (err) {
         // Token invalid/expired, abaikan error log, tetap clear cookie
       }
+    }
+
+    if (decoded) {
+      // Sesi aplikasi: cabut sesi + token push perangkat ini.
+      await revokeMobileSession(client, decoded.sid, decoded.id);
+
+      // Catat log
+      await client.query(
+        `INSERT INTO sys_logs (user_id, action, ip_address, browser) VALUES ($1, 'logout', $2, $3)`,
+        [decoded.id, req.ip, req.headers["user-agent"]],
+      );
     }
 
     res.clearCookie("token", { httpOnly: true });
