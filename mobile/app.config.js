@@ -93,8 +93,9 @@ export default {
     },
     extra: {
       appVariant: VARIANT,
-      // Diisi otomatis oleh `eas init` (projectId).
-      eas: {},
+      // Proyek EAS @jadid007/educore. app.config.js dinamis, jadi `eas init`
+      // tidak bisa menulisnya sendiri; diisi manual.
+      eas: { projectId: "a2ffa378-1dad-4766-a3e8-94b2ef46051d" },
     },
     // Tanpa OTA (expo-updates): paket Free EAS Update hanya 1.000 MAU.
     // Semua perbaikan dirilis lewat Play Store. Lihat docs/RANCANGAN.md §9.5.
