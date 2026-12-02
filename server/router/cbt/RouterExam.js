@@ -95,6 +95,10 @@ const normalizeIdList = (value) => {
     .filter((id) => Number.isInteger(id));
 };
 
+// Tipe soal yang dijawab dengan teks (3 esai, 4 isian singkat). Opsinya berisi
+// jawaban yang diterima, jadi tidak dikirim ke siswa.
+const STUDENT_TEXT_ANSWER_TYPES = [3, 4];
+
 export const resolveStudentExamScope = async (pool, studentId) => {
   const studentResult = await pool.query(
     `SELECT current_class_id, current_periode_id, homebase_id
@@ -1430,115 +1434,123 @@ router.get(
 );
 
 // 2.6 POST Student enter exam (log attendance)
+// Dipakai POST /api/cbt/student-exams/enter (web) dan
+// POST /api/cbt/mobile/exams/:id/enter (aplikasi, server/router/cbt/mobile/).
+export const enterStudentExam = async (
+  req,
+  res,
+  pool,
+  { exam_id, token, student_ip } = {},
+) => {
+  const userId = req.user.id;
+
+  if (!exam_id || !token) {
+    return res.status(400).json({ message: "Token ujian wajib diisi" });
+  }
+
+  const studentScope = await resolveStudentExamScope(pool, userId);
+  const classId = studentScope?.class_id || null;
+  const gradeId = studentScope?.grade_id || null;
+
+  if (!classId) {
+    return res.status(400).json({ message: "Kelas siswa tidak ditemukan" });
+  }
+
+  const examCheck = await pool.query(
+    `
+      SELECT e.id, e.duration_minutes
+      FROM cbt.c_exam e
+      JOIN cbt.c_exam_class ec ON ec.exam_id = e.id
+      JOIN a_class c ON ec.class_id = c.id
+      WHERE e.id = $1
+        AND ec.class_id = $2
+        AND ($4::int IS NULL OR e.grade_id = $4)
+        AND ($4::int IS NULL OR c.grade_id = $4)
+        AND e.is_active = true
+        AND UPPER(e.token) = UPPER($3)
+      LIMIT 1
+    `,
+    [parseInt(exam_id, 10), classId, String(token).trim(), gradeId],
+  );
+
+  if (examCheck.rowCount === 0) {
+    return res.status(403).json({ message: "Token ujian tidak valid" });
+  }
+  const existingAttendance = await pool.query(
+    `
+      SELECT status
+      FROM cbt.c_exam_attendance
+      WHERE exam_id = $1 AND student_id = $2
+      LIMIT 1
+    `,
+    [parseInt(exam_id, 10), userId],
+  );
+
+  if (existingAttendance.rowCount > 0) {
+    const currentStatus = normalizeAttendanceStatus(
+      existingAttendance.rows[0].status,
+    );
+    if (currentStatus === "pelanggaran") {
+      return res.status(403).json({
+        status: "pelanggaran",
+        message:
+          "Status ujian Anda pelanggaran. Hubungi pengawas untuk izin ulang.",
+      });
+    }
+    if (currentStatus === "selesai") {
+      return res.status(403).json({
+        status: "selesai",
+        message: "Ujian sudah selesai dikerjakan.",
+      });
+    }
+    if (currentStatus === "mengerjakan") {
+      return res.status(403).json({
+        status: "mengerjakan",
+        message: "Anda masih dalam sesi ujian. Lanjutkan ujian yang berjalan.",
+      });
+    }
+  }
+
+  const ipAddress = resolveStudentIpAddress(req, student_ip);
+  const browser = req.headers["user-agent"] || "-";
+
+  const logResult = await pool.query(
+    `
+      INSERT INTO cbt.c_exam_attendance AS attendance
+        (
+          exam_id,
+          student_id,
+          class_id,
+          status,
+          ip_address,
+          browser,
+          start_at,
+          updated_at
+        )
+      VALUES
+        ($1, $2, $3, 'mengerjakan', $4, $5, NOW(), NOW())
+      ON CONFLICT (exam_id, student_id)
+      DO UPDATE SET
+        status = 'mengerjakan',
+        ip_address = EXCLUDED.ip_address,
+        browser = EXCLUDED.browser,
+        start_at = COALESCE(attendance.start_at, EXCLUDED.start_at),
+        updated_at = NOW()
+      RETURNING id
+    `,
+    [parseInt(exam_id, 10), userId, classId, ipAddress, browser],
+  );
+
+  res.json({
+    message: "Berhasil masuk ujian",
+    log_id: logResult.rows[0]?.id,
+  });
+};
+
 router.post(
   "/student-exams/enter",
   authorize("student"),
-  withQuery(async (req, res, pool) => {
-    const userId = req.user.id;
-    const { exam_id, token, student_ip } = req.body;
-
-    if (!exam_id || !token) {
-      return res.status(400).json({ message: "Token ujian wajib diisi" });
-    }
-
-    const studentScope = await resolveStudentExamScope(pool, userId);
-    const classId = studentScope?.class_id || null;
-    const gradeId = studentScope?.grade_id || null;
-
-    if (!classId) {
-      return res.status(400).json({ message: "Kelas siswa tidak ditemukan" });
-    }
-
-    const examCheck = await pool.query(
-      `
-        SELECT e.id, e.duration_minutes
-        FROM cbt.c_exam e
-        JOIN cbt.c_exam_class ec ON ec.exam_id = e.id
-        JOIN a_class c ON ec.class_id = c.id
-        WHERE e.id = $1
-          AND ec.class_id = $2
-          AND ($4::int IS NULL OR e.grade_id = $4)
-          AND ($4::int IS NULL OR c.grade_id = $4)
-          AND e.is_active = true
-          AND UPPER(e.token) = UPPER($3)
-        LIMIT 1
-      `,
-      [parseInt(exam_id, 10), classId, String(token).trim(), gradeId],
-    );
-
-    if (examCheck.rowCount === 0) {
-      return res.status(403).json({ message: "Token ujian tidak valid" });
-    }
-    const existingAttendance = await pool.query(
-      `
-        SELECT status
-        FROM cbt.c_exam_attendance
-        WHERE exam_id = $1 AND student_id = $2
-        LIMIT 1
-      `,
-      [parseInt(exam_id, 10), userId],
-    );
-
-    if (existingAttendance.rowCount > 0) {
-      const currentStatus = normalizeAttendanceStatus(
-        existingAttendance.rows[0].status,
-      );
-      if (currentStatus === "pelanggaran") {
-        return res.status(403).json({
-          status: "pelanggaran",
-          message:
-            "Status ujian Anda pelanggaran. Hubungi pengawas untuk izin ulang.",
-        });
-      }
-      if (currentStatus === "selesai") {
-        return res.status(403).json({
-          status: "selesai",
-          message: "Ujian sudah selesai dikerjakan.",
-        });
-      }
-      if (currentStatus === "mengerjakan") {
-        return res.status(403).json({
-          status: "mengerjakan",
-          message: "Anda masih dalam sesi ujian. Lanjutkan ujian yang berjalan.",
-        });
-      }
-    }
-
-    const ipAddress = resolveStudentIpAddress(req, student_ip);
-    const browser = req.headers["user-agent"] || "-";
-
-    const logResult = await pool.query(
-      `
-        INSERT INTO cbt.c_exam_attendance AS attendance
-          (
-            exam_id,
-            student_id,
-            class_id,
-            status,
-            ip_address,
-            browser,
-            start_at,
-            updated_at
-          )
-        VALUES
-          ($1, $2, $3, 'mengerjakan', $4, $5, NOW(), NOW())
-        ON CONFLICT (exam_id, student_id)
-        DO UPDATE SET
-          status = 'mengerjakan',
-          ip_address = EXCLUDED.ip_address,
-          browser = EXCLUDED.browser,
-          start_at = COALESCE(attendance.start_at, EXCLUDED.start_at),
-          updated_at = NOW()
-        RETURNING id
-      `,
-      [parseInt(exam_id, 10), userId, classId, ipAddress, browser],
-    );
-
-    res.json({
-      message: "Berhasil masuk ujian",
-      log_id: logResult.rows[0]?.id,
-    });
-  }),
+  withQuery((req, res, pool) => enterStudentExam(req, res, pool, req.body || {})),
 );
 
 // 2.7 GET Questions for Student Exam
@@ -1667,7 +1679,7 @@ router.get(
       const questionIds = questions.map((q) => q.id);
       const optionsResult = await pool.query(
         `
-          SELECT id, question_id, label, content, media_url, is_correct
+          SELECT id, question_id, label, content, media_url
           FROM cbt.c_question_options
           WHERE question_id = ANY($1::int[])
           ORDER BY id ASC
@@ -1676,9 +1688,11 @@ router.get(
       );
       const options = optionsResult.rows;
       questions.forEach((question) => {
-        question.options = options.filter(
-          (opt) => opt.question_id === question.id,
-        );
+        // Kunci jawaban tidak boleh sampai ke siswa: is_correct tidak diambil,
+        // dan opsi esai/isian singkat (daftar jawaban yang diterima) tidak dikirim.
+        question.options = STUDENT_TEXT_ANSWER_TYPES.includes(question.q_type)
+          ? []
+          : options.filter((opt) => opt.question_id === question.id);
         if (question.q_type === 6 && question.options.length > 0) {
           question.right_options = shuffleArray(question.options);
         }
@@ -1920,63 +1934,77 @@ router.post(
 );
 
 // 2.8 POST Student finish exam
+// leave / return / expire. Dipakai web dan aplikasi
+// (POST /api/cbt/mobile/exams/:id/violation, mobile/docs/RANCANGAN.md §4.7).
+export const recordStudentExamAway = async (
+  req,
+  res,
+  pool,
+  { exam_id, action: rawAction } = {},
+) => {
+  const userId = req.user.id;
+  const examId = parseInt(exam_id, 10);
+  const action = String(rawAction || "").trim();
+
+  if (!Number.isInteger(examId)) {
+    return res.status(400).json({ message: "Exam ID tidak valid" });
+  }
+
+  if (!["leave", "return", "expire"].includes(action)) {
+    return res.status(400).json({ message: "Aksi pelanggaran tidak valid" });
+  }
+
+  await ensureExamSecuritySchema();
+  const current = await readViolationState(pool, examId, userId);
+
+  if (!current) {
+    return res.status(403).json({
+      status: "belum_masuk",
+      message: "Anda belum masuk ujian. Silakan masukkan token.",
+    });
+  }
+
+  const currentStatus = normalizeAttendanceStatus(current.status);
+
+  if (currentStatus === "selesai") {
+    return res.status(403).json({
+      status: "selesai",
+      message: "Ujian sudah selesai dikerjakan.",
+    });
+  }
+
+  if (currentStatus === "pelanggaran") {
+    return res.json({
+      message: "Status pelanggaran sudah tercatat.",
+      ...presentViolationState(current, false),
+    });
+  }
+
+  if (currentStatus !== "mengerjakan") {
+    return res.status(403).json({
+      status: currentStatus,
+      message: "Status ujian tidak mengizinkan pencatatan pelanggaran.",
+    });
+  }
+
+  const settled = await settleStudentAway(pool, examId, userId, action);
+  return res.json({
+    message: settled?.recorded
+      ? "Pelanggaran ujian tercatat."
+      : "Status kehadiran ujian diperbarui.",
+    ...settled,
+  });
+};
+
 router.post(
   "/student-exams/:exam_id/violation",
   authorize("student"),
-  withQuery(async (req, res, pool) => {
-    const userId = req.user.id;
-    const examId = parseInt(req.params.exam_id, 10);
-    const action = String(req.body?.action || "").trim();
-
-    if (!Number.isInteger(examId)) {
-      return res.status(400).json({ message: "Exam ID tidak valid" });
-    }
-
-    if (!["leave", "return", "expire"].includes(action)) {
-      return res.status(400).json({ message: "Aksi pelanggaran tidak valid" });
-    }
-
-    await ensureExamSecuritySchema();
-    const current = await readViolationState(pool, examId, userId);
-
-    if (!current) {
-      return res.status(403).json({
-        status: "belum_masuk",
-        message: "Anda belum masuk ujian. Silakan masukkan token.",
-      });
-    }
-
-    const currentStatus = normalizeAttendanceStatus(current.status);
-
-    if (currentStatus === "selesai") {
-      return res.status(403).json({
-        status: "selesai",
-        message: "Ujian sudah selesai dikerjakan.",
-      });
-    }
-
-    if (currentStatus === "pelanggaran") {
-      return res.json({
-        message: "Status pelanggaran sudah tercatat.",
-        ...presentViolationState(current, false),
-      });
-    }
-
-    if (currentStatus !== "mengerjakan") {
-      return res.status(403).json({
-        status: currentStatus,
-        message: "Status ujian tidak mengizinkan pencatatan pelanggaran.",
-      });
-    }
-
-    const settled = await settleStudentAway(pool, examId, userId, action);
-    return res.json({
-      message: settled?.recorded
-        ? "Pelanggaran ujian tercatat."
-        : "Status kehadiran ujian diperbarui.",
-      ...settled,
-    });
-  }),
+  withQuery((req, res, pool) =>
+    recordStudentExamAway(req, res, pool, {
+      exam_id: req.params.exam_id,
+      action: req.body?.action,
+    }),
+  ),
 );
 
 // 2.8 POST Student finish exam
