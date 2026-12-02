@@ -41,7 +41,7 @@ const toPositiveInt = (value, fallback) => {
   return parsed;
 };
 
-const hasTable = async (db, schemaName, tableName) => {
+export const hasTable = async (db, schemaName, tableName) => {
   const result = await db.query(
     `SELECT 1
      FROM information_schema.tables
@@ -1194,7 +1194,7 @@ const getParentLinkedStudentIds = async (db, parentUserId) => {
   return [...new Set(parentStudentIds.filter(Boolean))];
 };
 
-const buildPersonalReportResponse = async (db, studentIds = []) => {
+export const buildPersonalReportResponse = async (db, studentIds = []) => {
   const reportQuery = buildPersonalStudentSummaryQuery();
   const reports = await Promise.all(
     studentIds.map(async (studentId) => {
