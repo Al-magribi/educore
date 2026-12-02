@@ -24,7 +24,7 @@ export function useOpenExamWebsite(webPath) {
  * @param {object} props
  * @param {object} props.exam
  * @param {() => void} [props.onOpenWebsite]  tampilkan tombol "Kerjakan di website"
- * @param {boolean} [props.compact]  tanpa guru/durasi (kartu Beranda)
+ * @param {boolean} [props.compact]  tanpa guru/jenis bank (kartu Beranda)
  */
 export default function ExamCard({ exam, onOpenWebsite, compact = false }) {
   const badge = examBadge(exam);
@@ -33,6 +33,10 @@ export default function ExamCard({ exam, onOpenWebsite, compact = false }) {
     ? [exam.subject_name]
     : [exam.subject_name, exam.teacher_name, exam.bank_type];
   const resume = exam.attempt_status === "in_progress";
+  const timing = [
+    formatExamWindow(exam.start_at, exam.end_at),
+    exam.duration_minutes ? `Durasi ${exam.duration_minutes} menit` : null,
+  ].filter(Boolean);
 
   return (
     <Card style={styles.card}>
@@ -54,10 +58,11 @@ export default function ExamCard({ exam, onOpenWebsite, compact = false }) {
           </View>
         ) : null}
       </View>
-      <AppText variant="caption" tone="muted">
-        {formatExamWindow(exam.start_at, exam.end_at)}
-        {exam.duration_minutes && !compact ? ` · ${exam.duration_minutes} menit` : ""}
-      </AppText>
+      {timing.length ? (
+        <AppText variant="caption" tone="muted">
+          {timing.join(" · ")}
+        </AppText>
+      ) : null}
       <StatusBadge label={badge.label} tone={badge.tone} />
       {onOpenWebsite && canTakeExam(exam) ? (
         <Button

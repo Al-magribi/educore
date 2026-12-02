@@ -1,4 +1,4 @@
-// Kartu ujian di Beranda siswa: ujian yang sedang berlangsung lalu yang
+// Kartu ujian di Beranda siswa: ujian yang sedang dibuka lalu yang
 // terdekat (maks. 3). Tersembunyi bila tidak ada ujian aktif/mendatang atau
 // sekolah tidak mengumumkan fitur cbt_exams untuk siswa.
 import { router } from "expo-router";
@@ -33,7 +33,7 @@ export default function UpcomingExamsCard() {
       <View style={styles.head}>
         <ClipboardList size={20} color={colors.navy} />
         <AppText variant="heading" style={styles.title}>
-          {active.length ? "Ujian berlangsung" : "Ujian mendatang"}
+          {active.length ? "Ujian dibuka" : "Ujian mendatang"}
         </AppText>
       </View>
       {list.map((exam) => (

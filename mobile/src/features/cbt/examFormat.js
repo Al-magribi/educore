@@ -2,7 +2,7 @@
 import { formatDateLong, formatDateShort, formatTime } from "../../utils/datetime";
 
 export const EXAM_STATUS = {
-  active: { label: "Berlangsung", tone: "success" },
+  active: { label: "Dibuka", tone: "success" },
   upcoming: { label: "Akan datang", tone: "info" },
   finished: { label: "Selesai", tone: "neutral" },
 };
@@ -10,6 +10,7 @@ export const EXAM_STATUS = {
 /** Status ujian + status pengerjaan siswa → badge. */
 export function examBadge(exam) {
   if (exam.attempt_status === "submitted") return { label: "Sudah dikerjakan", tone: "success" };
+  if (exam.attempt_status === "blocked") return { label: "Dihentikan pengawas", tone: "danger" };
   if (exam.attempt_status === "in_progress") {
     return exam.status === "finished"
       ? { label: "Waktu habis", tone: "warning" }
@@ -21,7 +22,7 @@ export function examBadge(exam) {
 
 /** Siswa bisa mulai/lanjut mengerjakan (di website). */
 export const canTakeExam = (exam) =>
-  exam.status === "active" && exam.attempt_status !== "submitted";
+  exam.status === "active" && !["submitted", "blocked"].includes(exam.attempt_status);
 
 const time = (value) => (value ? new Date(value).getTime() : 0);
 
@@ -41,10 +42,10 @@ export function groupExams(exams) {
 
 /**
  * "Senin, 1 Desember 2026 · 07.30–09.00", atau dua tanggal bila berbeda hari.
- * Tanpa jadwal: "Jadwal belum ditentukan".
+ * Tanpa jadwal → null (CBT saat ini dibuka-tutup pengawas, tanpa jam).
  */
 export function formatExamWindow(startAt, endAt) {
-  if (!startAt) return "Jadwal belum ditentukan";
+  if (!startAt) return null;
   if (!endAt) return `${formatDateLong(startAt)} · ${formatTime(startAt)}`;
   if (formatDateLong(startAt) === formatDateLong(endAt)) {
     return `${formatDateLong(startAt)} · ${formatTime(startAt)}–${formatTime(endAt)}`;

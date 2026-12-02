@@ -17,7 +17,7 @@ Status: **rancangan v1**. Aplikasi: fondasi (Fase 1) dan layar siswa & orang tua
 | Pengguna v1 | **Siswa** dan **orang tua** saja |
 | Fitur native v1 | **Notifikasi absensi datang dan pulang** (dari scan RFID gerbang) |
 | Koneksi | Selalu online. Tidak ada cache offline atau sinkronisasi |
-| Produk yang didukung | Server hasil `product/cbt-db-lms-finance` dan `product/cbt-db-lms-finance-tahfiz` |
+| Produk yang didukung | Server hasil `product/cbt-db-lms-finance`, `product/cbt-db-lms-finance-tahfiz`, dan `product/cbt-db-lms-tahfiz` (tanpa menu keuangan) |
 | Lokasi kode | Repo ini, folder `mobile/`, branch `feature/mobile` |
 | Palet | `#1B365D` · `#005A9C` · `#60C1E5` · `#A0E0EF` ([colorhunt](https://colorhunt.co/palette/1b365d005a9c60c1e5a0e0ef)) |
 
@@ -41,7 +41,7 @@ Status: **rancangan v1**. Aplikasi: fondasi (Fase 1) dan layar siswa & orang tua
 
 - Setiap sekolah tetap satu server dengan domain sendiri. Aplikasi tidak punya backend pusat.
 - Kredensial FCM disimpan di **EAS (Expo)**, bukan di server sekolah. Server sekolah cukup mengirim ke Expo Push API memakai token perangkat (opsional `EXPO_ACCESS_TOKEN` per server bila "enhanced push security" diaktifkan).
-- Pembatasan produk dijaga oleh endpoint `app-info`. Server tanpa domain `lms` dan `finance` menjawab `mobile.enabled: false`, lalu aplikasi menolaknya dengan pesan yang jelas.
+- Pembatasan produk dijaga oleh endpoint `app-info`. Server tanpa domain `lms` menjawab `mobile.enabled: false`, lalu aplikasi menolaknya dengan pesan yang jelas.
 
 ## 3. Alur pengguna
 
@@ -119,7 +119,7 @@ Aturan: aplikasi **hanya** memanggil `/api/mobile/*`, `/api/auth/*`, dan `/api/<
 
 - `school` diambil dari tabel `configurations` (kategori `app`), sumber yang sama dengan halaman web.
 - `domains` = router opsional yang berhasil dimuat di `registerApiRoutes.js`. Server tidak perlu env tambahan.
-- `mobile.enabled` = `domains` memuat `lms` dan `finance`, dan tidak dimatikan lewat env `MOBILE_APP_ENABLED=false`.
+- `mobile.enabled` = `domains` memuat `lms` (sebelumnya juga `finance`; dilonggarkan agar `cbt-db-lms-tahfiz` bisa memakai aplikasi, menu keuangan disaring lewat `mobile.features`), dan tidak dimatikan lewat env `MOBILE_APP_ENABLED=false`.
 - `mobile.features` dipakai aplikasi untuk menyembunyikan fitur yang belum ada di server sekolah itu, karena tiap sekolah bisa memakai versi server yang berbeda. Isinya gabungan `export default [...]` dari `server/router/<domain>/mobile/features.js` tiap domain yang terpasang (lms: `["attendance_push"]`).
 - `mobile.enabled` juga `false` selama patch `database/patches/20261201_mobile_app.sql` belum dijalankan. `min_app_version` dari env `MOBILE_MIN_APP_VERSION` (bawaan `1.0.0`).
 
@@ -408,15 +408,18 @@ Endpoint khusus siswa (`schedule`, `subjects`, `exams`, `class-cash`) memakai ke
                                   "video_urls": [ "https://www.youtube.com/watch?v=…" ],
                                   "attachments": [ { "name": "Ringkasan.pdf", "url": "/assets/lms/…" } ] } ] } ] }
 
-// GET /api/cbt/mobile/exams — ujian kelas siswa. Ujian tetap dikerjakan di website
-// (token pengawas + layar ujian khusus): aplikasi membuka https://<domain><web_path>.
+// GET /api/cbt/mobile/exams — ujian aktif kelas siswa + ujian yang pernah ia ikuti.
+// Ujian tetap dikerjakan di website (token pengawas + layar ujian khusus):
+// aplikasi membuka https://<domain><web_path>. CBT dibuka-tutup lewat c_exam.is_active
+// tanpa jam, jadi start_at/end_at saat ini selalu null (disiapkan bila nanti ada jadwal).
 { "web_path": "/siswa/jadwal-ujian",
   "exams": [ { "id": 55, "name": "Penilaian Harian Bab 2", "subject_name": "Matematika",
                "teacher_name": "Pak Budi", "bank_type": "Ujian", "duration_minutes": 60,
-               "start_at": "2026-12-02T07:30:00+07:00", "end_at": "2026-12-02T09:00:00+07:00",
-               "status": "active",               // upcoming | active | finished (dari jadwal)
-               "attempt_status": "not_started",  // not_started | in_progress | submitted
-               "score": null } ] }               // null bila belum dinilai atau nilai disembunyikan guru
+               "start_at": null, "end_at": null,
+               "status": "active",               // active (is_active) | finished; upcoming hanya bila ada jadwal
+               "attempt_status": "not_started",  // not_started | in_progress | submitted | blocked (pelanggaran)
+               "attempt_started_at": null,
+               "score": null } ] }               // halaman web siswa tidak menampilkan nilai → selalu null
 
 // GET /api/finance/mobile/class-cash
 { "class_name": "XI IPA 1", "periode_name": "2026/2027",

@@ -17,9 +17,9 @@ import ExamCard, { useOpenExamWebsite } from "./ExamCard";
 import { groupExams } from "./examFormat";
 
 const TABS = [
-  { key: "active", label: "Aktif", empty: "Tidak ada ujian yang sedang berlangsung." },
+  { key: "active", label: "Dibuka", empty: "Tidak ada ujian yang sedang dibuka." },
   { key: "upcoming", label: "Mendatang", empty: "Belum ada ujian terjadwal." },
-  { key: "finished", label: "Selesai", empty: "Belum ada ujian yang selesai." },
+  { key: "finished", label: "Riwayat", empty: "Belum ada ujian yang pernah kamu ikuti." },
 ];
 
 export default function ExamsScreen() {
@@ -28,7 +28,9 @@ export default function ExamsScreen() {
   // Tab awal: berlangsung bila ada, lalu akan datang.
   const initial = groups.active.length ? "active" : groups.upcoming.length ? "upcoming" : "finished";
   const [picked, setPicked] = useState(null);
-  const tab = TABS.find((t) => t.key === (picked ?? initial));
+  // "Mendatang" hanya bila server mengirim ujian terjadwal (CBT saat ini dibuka-tutup pengawas).
+  const tabs = TABS.filter((t) => t.key !== "upcoming" || groups.upcoming.length > 0);
+  const tab = tabs.find((t) => t.key === (picked ?? initial)) ?? tabs[0];
   const openWebsite = useOpenExamWebsite(data?.web_path);
 
   let body;
@@ -43,7 +45,7 @@ export default function ExamsScreen() {
     body = (
       <>
         <SegmentedSwitch
-          options={TABS.map((t) => ({
+          options={tabs.map((t) => ({
             key: t.key,
             label: groups[t.key].length ? `${t.label} (${groups[t.key].length})` : t.label,
           }))}

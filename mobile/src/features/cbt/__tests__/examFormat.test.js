@@ -27,6 +27,11 @@ describe("examBadge", () => {
       tone: "danger",
     });
     expect(examBadge(exam({ status: "upcoming" })).label).toBe("Akan datang");
+    expect(examBadge(exam())).toMatchObject({ label: "Dibuka", tone: "success" });
+    expect(examBadge(exam({ attempt_status: "blocked" }))).toMatchObject({
+      label: "Dihentikan pengawas",
+      tone: "danger",
+    });
     expect(examBadge(exam({ status: "baru" })).tone).toBe("neutral");
   });
 
@@ -34,6 +39,7 @@ describe("examBadge", () => {
     expect(canTakeExam(exam())).toBe(true);
     expect(canTakeExam(exam({ attempt_status: "in_progress" }))).toBe(true);
     expect(canTakeExam(exam({ attempt_status: "submitted" }))).toBe(false);
+    expect(canTakeExam(exam({ attempt_status: "blocked" }))).toBe(false);
     expect(canTakeExam(exam({ status: "upcoming" }))).toBe(false);
   });
 });
@@ -59,7 +65,7 @@ describe("formatExamWindow", () => {
     expect(formatExamWindow("2026-12-01T07:30:00+07:00", "2026-12-02T09:00:00+07:00")).toBe(
       "Selasa, 1 Desember 07.30 – Rabu, 2 Desember 09.00",
     );
-    expect(formatExamWindow(null, null)).toBe("Jadwal belum ditentukan");
+    expect(formatExamWindow(null, null)).toBeNull();
   });
 });
 

@@ -1206,22 +1206,17 @@ route("GET", "/api/lms/mobile/subjects/:id", ({ req, params }) => {
 route("GET", "/api/cbt/mobile/exams", ({ req }) => {
   const { student, error } = requireStudentFeature(req, "cbt_exams");
   if (error) return error;
-  const now = jakartaNow();
-  const clamp = (minutes) => Math.max(0, Math.min(minutes, 23 * 60 + 59));
-  const at = (dayDelta, minutes) => toIso(addDays(now.date, dayDelta), clamp(minutes));
+  // Sama dengan server (server/router/cbt/mobile, main): ujian dibuka-tutup lewat
+  // is_active tanpa jadwal, nilai tidak ditampilkan ke siswa (score null).
   const exams = [
-    { name: "Penilaian Harian Bab 2", subject: 0, start: at(0, now.minutes - 30), end: at(0, now.minutes + 60), attempt: "not_started", score: null, duration: 60 },
-    { name: "Kuis Kosakata", subject: 2, start: at(0, now.minutes - 10), end: at(0, now.minutes + 50), attempt: "in_progress", score: null, duration: 30 },
-    { name: "Ulangan Tengah Semester", subject: 3, start: at(1, 7 * 60 + 30), end: at(1, 9 * 60), attempt: "not_started", score: null, duration: 90 },
-    { name: "Penilaian Harian Bab 3", subject: 1, start: at(3, 9 * 60 + 30), end: at(3, 10 * 60 + 30), attempt: "not_started", score: null, duration: 60 },
-    { name: "Kuis Ekosistem", subject: 3, start: at(-2, 8 * 60), end: at(-2, 9 * 60), attempt: "submitted", score: student.id === 101 ? 87.5 : 72, duration: 45 },
-    // Nilai disembunyikan guru → score null.
-    { name: "Penilaian Harian Bab 1", subject: 0, start: at(-7, 8 * 60), end: at(-7, 9 * 60), attempt: "submitted", score: null, duration: 60 },
-    { name: "Kuis Fiqih", subject: 5, start: at(-5, 10 * 60), end: at(-5, 11 * 60), attempt: "not_started", score: null, duration: 30 },
+    { name: "Penilaian Harian Bab 2", subject: 0, active: true, attempt: "not_started", duration: 60 },
+    { name: "Kuis Kosakata", subject: 2, active: true, attempt: "in_progress", duration: 30 },
+    { name: "Kuis Ekosistem", subject: 3, active: true, attempt: "submitted", duration: 45 },
+    { name: "Ulangan Harian Bab 1", subject: 1, active: true, attempt: "blocked", duration: 60 },
+    { name: "Penilaian Tengah Semester", subject: 0, active: false, attempt: "submitted", duration: 90 },
+    { name: "Kuis Fiqih", subject: 5, active: false, attempt: "submitted", duration: 30 },
   ].map((exam, index) => {
     const subject = subjectAt(exam.subject);
-    const nowIso = toIso(now.date, now.minutes);
-    const status = nowIso < exam.start ? "upcoming" : nowIso >= exam.end ? "finished" : "active";
     return {
       id: student.id * 100 + index,
       name: exam.name,
@@ -1229,11 +1224,12 @@ route("GET", "/api/cbt/mobile/exams", ({ req }) => {
       teacher_name: subject.teacher_name,
       bank_type: exam.name.startsWith("Kuis") ? "Kuis" : "Ujian",
       duration_minutes: exam.duration,
-      start_at: exam.start,
-      end_at: exam.end,
-      status,
+      start_at: null,
+      end_at: null,
+      status: exam.active ? "active" : "finished",
       attempt_status: exam.attempt,
-      score: exam.score,
+      attempt_started_at: exam.attempt === "not_started" ? null : `${addDays(jakartaNow().date, -index)}T07:30:00+07:00`,
+      score: null,
     };
   });
   return { status: 200, body: { web_path: "/siswa/jadwal-ujian", exams } };

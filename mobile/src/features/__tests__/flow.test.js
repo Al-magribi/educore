@@ -303,8 +303,8 @@ describe("alur aplikasi terhadap mock server", () => {
     const exams = await run(store, cbtApi.endpoints.getExams).unwrap();
     expect(exams.web_path).toBe("/siswa/jadwal-ujian");
     const statuses = new Set(exams.exams.map((e) => e.status));
-    expect(statuses.has("upcoming")).toBe(true);
-    expect(statuses.has("finished")).toBe(true);
+    expect(statuses).toEqual(new Set(["active", "finished"]));
+    expect(exams.exams.every((e) => e.score === null)).toBe(true);
 
     const cash = await run(store, financeApi.endpoints.getClassCash).unwrap();
     expect(cash.summary.balance).toBe(cash.summary.total_income - cash.summary.total_expense);
