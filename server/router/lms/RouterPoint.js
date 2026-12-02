@@ -375,7 +375,7 @@ const getParentLinkedStudents = async (executor, parentUserId) => {
   return result.rows;
 };
 
-const getStudentPointOverview = async (
+export const getStudentPointOverview = async (
   executor,
   { homebaseId, studentId, periodeId },
 ) => {

@@ -15,6 +15,7 @@ import {
   todayJakarta,
 } from "./attendanceView.js";
 import { startMobileAttendanceNotifier } from "./notify.js";
+import parentMenu from "./parentMenu.js";
 
 const router = Router();
 
@@ -103,5 +104,8 @@ router.get(
     });
   }),
 );
+
+// Menu orang tua: /academic-report, /points (§4.5 tahap 1).
+router.use(parentMenu);
 
 export default router;
