@@ -489,7 +489,7 @@ Paket baru (semua lewat `npx expo install`): `react-native-webview`, `expo-scree
 
 **Kunci fitur.** `student:cbt_take`, diumumkan `server/router/cbt/mobile/features.js` bersama `student:cbt_exams`. Tanpa kunci ini aplikasi tetap membuka `web_path` di browser seperti §4.6. Respons `GET /api/cbt/mobile/exams` tidak berubah, jadi aplikasi versi lama tetap jalan.
 
-**Prasyarat keamanan (sudah diperbaiki di `main`).** Respons `GET /api/cbt/student-exams/:id/questions` dulu membawa `is_correct` di `options`, dan opsi isian singkat berisi daftar jawaban yang diterima. Sekarang `is_correct` tidak diambil dan opsi esai/isian singkat tidak dikirim. Soal menjodohkan masih terbuka (§10 poin 4).
+**Prasyarat keamanan (sudah diperbaiki di `main`).** Respons `GET /api/cbt/student-exams/:id/questions` dulu membawa `is_correct` di `options`, dan opsi isian singkat berisi daftar jawaban yang diterima. Sekarang `is_correct` tidak diambil dan opsi esai/isian singkat tidak dikirim. Soal menjodohkan dulu bisa dijawab benar tanpa membaca soal (jawaban benar bila `leftId === rightId`, dan siswa menerima id kanan asli). Sekarang premis dikirim tanpa pasangannya, kolom kanan memakai id samaran per siswa yang diterjemahkan server saat menyimpan, pasangan dengan id asli dibuang, dan nilai dibagi jumlah premis (bukan jumlah pasangan yang dikirim). `answer_json` tetap memakai id asli.
 
 **Pembagian kerja:**
 
@@ -734,4 +734,3 @@ Masih terbuka:
 1. **Jenis akun Play Console** (perorangan atau organisasi, §9.2). Biayanya sama, US$25.
 2. **Enhanced push security**: pasang `EXPO_ACCESS_TOKEN` di setiap server sekolah (gratis, mencegah pihak lain mengirim push memakai token perangkat yang bocor)? Usulan: ya, diaktifkan sebelum rilis production.
 3. **Aplikasi iOS** di masa depan? Rancangan ini sudah siap (Expo), tetapi v1 hanya Android (`platforms: ["android"]`). Akun Apple Developer **berbayar** (US$99/tahun), jadi butuh keputusan biaya tersendiri.
-4. **Kunci jawaban soal menjodohkan** (§4.7): pasangan kiri–kanan soal tipe 6 bisa ditebak dari id opsi di respons soal siswa. Perbaikannya butuh mengubah bentuk jawaban dan penilaian di `RouterExam.js` (`main`). Masalah ini juga ada di web.
