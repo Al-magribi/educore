@@ -1,14 +1,14 @@
 // Layar pertama: masukkan domain sekolah → cek app-info → konfirmasi
 // (docs/RANCANGAN.md §3.1).
-import { School } from "../../ui/icons";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useDispatch } from "react-redux";
 
 import { saveSchool } from "../../storage/schoolStorage";
-import { colors, radius, spacing } from "../../theme/tokens";
+import { spacing } from "../../theme/tokens";
 import {
   AppText,
+  BrandLogo,
   Button,
   Card,
   InlineAlert,
@@ -107,9 +107,7 @@ export default function SchoolScreen() {
   return (
     <Screen contentContainerStyle={styles.center}>
       <View style={styles.brand}>
-        <View style={styles.brandIcon}>
-          <School size={36} color={colors.onDark} />
-        </View>
+        <BrandLogo size={88} style={styles.brandLogo} />
         <AppText variant="title" accessibilityRole="header" style={styles.textCenter}>
           Selamat datang di EduCore
         </AppText>
@@ -158,15 +156,7 @@ const styles = StyleSheet.create({
   center: { justifyContent: "center" },
   textCenter: { textAlign: "center" },
   brand: { alignItems: "center", gap: spacing.sm },
-  brandIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: radius.lg,
-    backgroundColor: colors.navy,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.sm,
-  },
+  brandLogo: { marginBottom: spacing.sm },
   form: { gap: spacing.lg },
   confirmCard: { alignItems: "center", gap: spacing.sm, paddingVertical: spacing.xl },
   actions: { gap: spacing.sm },

@@ -2,6 +2,7 @@
 export { default as AppText } from "./AppText";
 export { default as AttendanceSummary, attendanceRate } from "./AttendanceSummary";
 export { default as AttendanceTodayCard, describeAttendance } from "./AttendanceTodayCard";
+export { default as BrandLogo } from "./BrandLogo";
 export { default as Button } from "./Button";
 export { default as Card } from "./Card";
 export { default as ChildSwitcher, displayName, initialsOf } from "./ChildSwitcher";
