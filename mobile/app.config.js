@@ -55,7 +55,8 @@ export default {
         "expo-splash-screen",
         {
           image: "./assets/splash-icon.png",
-          imageWidth: 160,
+          // Logo EduCore (lingkaran). Samakan dengan SPLASH_LOGO_SIZE di AnimatedSplash.jsx.
+          imageWidth: 120,
           resizeMode: "contain",
           backgroundColor: NAVY,
         },

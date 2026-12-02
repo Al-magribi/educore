@@ -9,10 +9,11 @@ import {
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Provider, useDispatch, useSelector } from "react-redux";
 
 import { setupAppListeners, store } from "../api/store";
+import AnimatedSplash from "../features/app/AnimatedSplash";
 import { bootstrap } from "../features/app/bootstrap";
 import { selectSession } from "../features/auth/sessionSlice";
 import BlockedScreen from "../features/school/BlockedScreen";
@@ -49,43 +50,53 @@ function AppShell() {
 
   // Font gagal dimuat bukan alasan memblokir aplikasi: pakai font sistem.
   const fontsReady = fontsLoaded || Boolean(fontError);
-  const ready = fontsReady && school.status !== "unknown" && session.status !== "unknown";
+  const ready =
+    fontsReady && school.status !== "unknown" && session.status !== "unknown";
+  const [splashDone, setSplashDone] = useState(false);
+  const finishSplash = useCallback(() => setSplashDone(true), []);
 
+  // Splash native hanya menunggu font; setelah itu AnimatedSplash (yang memakai
+  // Open Sans) mengambil alih sampai sekolah & sesi terbaca.
   useEffect(() => {
-    if (ready) SplashScreen.hideAsync().catch(() => {});
-  }, [ready]);
+    if (fontsReady) SplashScreen.hideAsync().catch(() => {});
+  }, [fontsReady]);
 
-  if (!ready) return null;
+  if (!fontsReady) return null;
 
-  if (school.blocked) {
-    return (
-      <>
-        <StatusBar style="dark" />
-        <BlockedScreen blocked={school.blocked} onRetry={recheckSchool} />
-      </>
-    );
-  }
+  return (
+    <>
+      <StatusBar style={splashDone ? "dark" : "light"} />
+      {ready ? (
+        <AppContent school={school} session={session} onRetry={recheckSchool} />
+      ) : null}
+      {splashDone ? null : (
+        <AnimatedSplash ready={ready} onFinish={finishSplash} />
+      )}
+    </>
+  );
+}
+
+function AppContent({ school, session, onRetry }) {
+  if (school.blocked)
+    return <BlockedScreen blocked={school.blocked} onRetry={onRetry} />;
 
   const hasSchool = school.status === "selected";
   const signedIn = hasSchool && session.status === "signedIn";
 
   return (
-    <>
-      <StatusBar style="dark" />
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="index" />
-        <Stack.Protected guard={!hasSchool}>
-          <Stack.Screen name="(onboarding)/school" />
-        </Stack.Protected>
-        <Stack.Protected guard={hasSchool && !signedIn}>
-          <Stack.Screen name="(auth)/login" />
-        </Stack.Protected>
-        <Stack.Protected guard={signedIn}>
-          <Stack.Screen name="(tabs)" />
-          {/* Layar ujian CBT penuh, tanpa tab bar (docs/RANCANGAN.md §4.7). */}
-          <Stack.Screen name="exam" options={{ gestureEnabled: false }} />
-        </Stack.Protected>
-      </Stack>
-    </>
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="index" />
+      <Stack.Protected guard={!hasSchool}>
+        <Stack.Screen name="(onboarding)/school" />
+      </Stack.Protected>
+      <Stack.Protected guard={hasSchool && !signedIn}>
+        <Stack.Screen name="(auth)/login" />
+      </Stack.Protected>
+      <Stack.Protected guard={signedIn}>
+        <Stack.Screen name="(tabs)" />
+        {/* Layar ujian CBT penuh, tanpa tab bar (docs/RANCANGAN.md §4.7). */}
+        <Stack.Screen name="exam" options={{ gestureEnabled: false }} />
+      </Stack.Protected>
+    </Stack>
   );
 }
