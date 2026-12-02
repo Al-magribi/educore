@@ -22,8 +22,10 @@ import { requireMobileUser } from "./sessions.js";
 const router = Router();
 
 const API_VERSION = 1;
-// Domain yang wajib ada agar aplikasi bisa dipakai (absensi lms, tagihan finance).
-const REQUIRED_DOMAINS = ["lms", "finance"];
+// Domain yang wajib ada agar aplikasi bisa dipakai (absensi lms). Menu domain lain
+// (finance, tahfiz, database, cbt) disaring lewat mobile.features, jadi produk
+// tanpa finance (mis. cbt-db-lms-tahfiz) tetap bisa memakai aplikasi.
+const REQUIRED_DOMAINS = ["lms"];
 const PLATFORMS = ["android", "ios"];
 
 startPushWorkers();
