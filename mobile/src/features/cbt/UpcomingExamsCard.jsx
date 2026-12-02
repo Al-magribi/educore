@@ -9,7 +9,7 @@ import { AppText, Button, Skeleton } from "../../ui";
 import { ClipboardList } from "../../ui/icons";
 import { useHasFeature } from "../school/features";
 import { useGetExamsQuery } from "./api";
-import ExamCard, { useOpenExamWebsite } from "./ExamCard";
+import ExamCard, { useStartExam } from "./ExamCard";
 import { groupExams } from "./examFormat";
 
 const LIMIT = 3;
@@ -18,7 +18,7 @@ export default function UpcomingExamsCard() {
   const has = useHasFeature();
   const enabled = has("cbt_exams");
   const { data, isLoading } = useGetExamsQuery(undefined, { skip: !enabled });
-  const openWebsite = useOpenExamWebsite(data?.web_path);
+  const { inApp, start } = useStartExam(data?.web_path);
 
   if (!enabled) return null;
   if (isLoading) return <Skeleton lines={2} />;
@@ -37,7 +37,7 @@ export default function UpcomingExamsCard() {
         </AppText>
       </View>
       {list.map((exam) => (
-        <ExamCard key={exam.id} exam={exam} onOpenWebsite={openWebsite} compact />
+        <ExamCard key={exam.id} exam={exam} onStart={start} inApp={inApp} compact />
       ))}
       <Button
         title="Lihat semua ujian"

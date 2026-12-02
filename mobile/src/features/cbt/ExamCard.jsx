@@ -1,12 +1,15 @@
-// Satu ujian CBT: nama, mapel, jadwal, durasi, status, nilai, dan tombol ke
-// website untuk ujian yang sedang berlangsung.
+// Satu ujian CBT: nama, mapel, jadwal, durasi, status, nilai, dan tombol
+// mengerjakan untuk ujian yang sedang dibuka: di aplikasi bila server
+// mengumumkan student:cbt_take (§4.7), selain itu di website sekolah.
+import { router } from "expo-router";
 import { Linking, StyleSheet, View } from "react-native";
 import { useSelector } from "react-redux";
 
 import { colors, spacing } from "../../theme/tokens";
 import { AppText, Button, Card, StatusBadge } from "../../ui";
-import { ExternalLink } from "../../ui/icons";
+import { ExternalLink, LogIn } from "../../ui/icons";
 import { resolveSchoolUrl } from "../school/appInfo";
+import { useHasFeature } from "../school/features";
 import { canTakeExam, examBadge, formatExamScore, formatExamWindow } from "./examFormat";
 
 export const DEFAULT_EXAM_WEB_PATH = "/siswa/jadwal-ujian";
@@ -21,12 +24,29 @@ export function useOpenExamWebsite(webPath) {
 }
 
 /**
+ * Tombol mengerjakan ujian: layar ujian aplikasi (/exam) bila sekolah
+ * mendukung, selain itu website sekolah di browser.
+ * @param {string} [webPath]  data.web_path dari GET /api/cbt/mobile/exams
+ */
+export function useStartExam(webPath) {
+  const has = useHasFeature();
+  const openWebsite = useOpenExamWebsite(webPath);
+  const inApp = has("cbt_take");
+  const start = (exam) => {
+    if (!inApp) return openWebsite();
+    return router.push({ pathname: "/exam", params: { id: String(exam.id), name: exam.name ?? "" } });
+  };
+  return { inApp, start };
+}
+
+/**
  * @param {object} props
  * @param {object} props.exam
- * @param {() => void} [props.onOpenWebsite]  tampilkan tombol "Kerjakan di website"
+ * @param {(exam: object) => void} [props.onStart]  tampilkan tombol mengerjakan
+ * @param {boolean} [props.inApp]  dikerjakan di aplikasi (bukan website)
  * @param {boolean} [props.compact]  tanpa guru/jenis bank (kartu Beranda)
  */
-export default function ExamCard({ exam, onOpenWebsite, compact = false }) {
+export default function ExamCard({ exam, onStart, inApp = false, compact = false }) {
   const badge = examBadge(exam);
   const score = formatExamScore(exam.score);
   const meta = compact
@@ -64,16 +84,21 @@ export default function ExamCard({ exam, onOpenWebsite, compact = false }) {
         </AppText>
       ) : null}
       <StatusBadge label={badge.label} tone={badge.tone} />
-      {onOpenWebsite && canTakeExam(exam) ? (
+      {onStart && canTakeExam(exam) ? (
         <Button
-          title={resume ? "Lanjutkan di website" : "Kerjakan di website"}
-          icon={ExternalLink}
-          onPress={onOpenWebsite}
+          title={startLabel(resume, inApp)}
+          icon={inApp ? LogIn : ExternalLink}
+          onPress={() => onStart(exam)}
           block
         />
       ) : null}
     </Card>
   );
+}
+
+function startLabel(resume, inApp) {
+  if (inApp) return resume ? "Lanjutkan ujian" : "Mulai ujian";
+  return resume ? "Lanjutkan di website" : "Kerjakan di website";
 }
 
 const styles = StyleSheet.create({

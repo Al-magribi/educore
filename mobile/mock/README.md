@@ -65,3 +65,4 @@ Mock belum mengirim push sungguhan ke HP. Push diuji ke server staging setelah `
 | `MOCK_PAYMENT_MODE` | Cara bayar sekolah: `bank_transfer` (default), `midtrans`, `unavailable` |
 | `MOCK_PRODUCT` | Produk yang ditiru: `cbt-db-lms-finance-tahfiz` (default), `cbt-db-lms-finance` (tanpa tahfiz), `cbt-db-lms-tahfiz` (tanpa keuangan). Menentukan `domains` dan `mobile.features` |
 | `MOCK_FEATURES=` | Menimpa daftar `mobile.features` (koma). Fitur siswa berawalan `student:` (RANCANGAN.md §4.6), mis. `student:cbt_exams`. Kosong = sembunyikan fitur (siswa dan orang tua hanya melihat Absensi) |
+| `MOCK_EXAM_TOKEN` | Token ujian CBT (default `ABC123`). Masa tenggang keluar ujian 10 detik, batas 3 pelanggaran. Halaman ujian tiruan ada di `/computer-based-test/start` (RANCANGAN.md §4.7). Tanpa `student:cbt_take` di `MOCK_FEATURES`, ujian dibuka di website seperti server lama |

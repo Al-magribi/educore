@@ -82,6 +82,8 @@ function AppShell() {
         </Stack.Protected>
         <Stack.Protected guard={signedIn}>
           <Stack.Screen name="(tabs)" />
+          {/* Layar ujian CBT penuh, tanpa tab bar (docs/RANCANGAN.md §4.7). */}
+          <Stack.Screen name="exam" options={{ gestureEnabled: false }} />
         </Stack.Protected>
       </Stack>
     </>

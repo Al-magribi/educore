@@ -32,7 +32,7 @@ const DOMAIN_FEATURES = {
     "student:lms_schedule",
     "student:lms_subjects",
   ],
-  cbt: ["student:cbt_exams"],
+  cbt: ["student:cbt_exams", "student:cbt_take"],
   finance: [
     "finance_bills",
     "finance_savings",
@@ -1203,6 +1203,197 @@ route("GET", "/api/lms/mobile/subjects/:id", ({ req, params }) => {
   return { status: 200, body: { subject, chapters } };
 });
 
+// ----- Mengerjakan ujian di aplikasi (RANCANGAN.md §4.7) -----------------
+// Token semua ujian: MOCK_EXAM_TOKEN (bawaan ABC123). Masa tenggang 10 detik,
+// toleransi 3 pelanggaran, seperti pengaturan ujian di server.
+const EXAM_TOKEN = (process.env.MOCK_EXAM_TOKEN || "ABC123").toUpperCase();
+const EXAM_GRACE_SECONDS = 10;
+const EXAM_TOLERANCE = 3;
+/** examId → { status: "mengerjakan"|"selesai"|"pelanggaran", violations, awayAt, awayCounted } */
+const examSessions = new Map();
+const ATTEMPT_TO_STATUS = { in_progress: "mengerjakan", submitted: "selesai", blocked: "pelanggaran" };
+
+const examSessionOf = (examId, seedAttempt) => {
+  if (!examSessions.has(examId) && ATTEMPT_TO_STATUS[seedAttempt]) {
+    examSessions.set(examId, {
+      status: ATTEMPT_TO_STATUS[seedAttempt],
+      violations: seedAttempt === "blocked" ? EXAM_TOLERANCE : 0,
+      awayAt: null,
+      awayCounted: false,
+    });
+  }
+  return examSessions.get(examId) ?? null;
+};
+const attemptOf = (session) =>
+  ({ mengerjakan: "in_progress", selesai: "submitted", pelanggaran: "blocked" })[session?.status] ??
+  "not_started";
+const violationState = (session, recorded) => ({
+  status: session.status,
+  violation_count: session.violations,
+  violation_baseline: 0,
+  strike_count: session.violations,
+  violation_tolerance: EXAM_TOLERANCE,
+  violation_duration_seconds: EXAM_GRACE_SECONDS,
+  recorded,
+  kicked: session.status === "pelanggaran",
+});
+
+route("POST", "/api/cbt/mobile/exams/:id/enter", ({ req, body, params }) => {
+  const { error } = requireStudentFeature(req, "cbt_take");
+  if (error) return error;
+  const session = examSessions.get(Number(params.id));
+  if (String(body?.token || "").trim().toUpperCase() !== EXAM_TOKEN) {
+    return { status: 403, body: { message: "Token ujian tidak valid" } };
+  }
+  if (session?.status === "pelanggaran") {
+    return {
+      status: 403,
+      body: { status: "pelanggaran", message: "Status ujian Anda pelanggaran. Hubungi pengawas untuk izin ulang." },
+    };
+  }
+  if (session?.status === "selesai") {
+    return { status: 403, body: { status: "selesai", message: "Ujian sudah selesai dikerjakan." } };
+  }
+  if (session?.status === "mengerjakan") {
+    return {
+      status: 403,
+      body: { status: "mengerjakan", message: "Anda masih dalam sesi ujian. Lanjutkan ujian yang berjalan." },
+    };
+  }
+  examSessions.set(Number(params.id), { status: "mengerjakan", violations: 0, awayAt: null, awayCounted: false });
+  return { status: 200, body: { message: "Berhasil masuk ujian", log_id: 1 } };
+});
+
+route("POST", "/api/cbt/mobile/exams/:id/violation", ({ req, body, params }) => {
+  const { error } = requireStudentFeature(req, "cbt_take");
+  if (error) return error;
+  const action = String(body?.action || "");
+  if (!["leave", "return", "expire"].includes(action)) {
+    return { status: 400, body: { message: "Aksi pelanggaran tidak valid" } };
+  }
+  const session = examSessions.get(Number(params.id));
+  if (!session) {
+    return {
+      status: 403,
+      body: { status: "belum_masuk", message: "Anda belum masuk ujian. Silakan masukkan token." },
+    };
+  }
+  if (session.status === "selesai") {
+    return { status: 403, body: { status: "selesai", message: "Ujian sudah selesai dikerjakan." } };
+  }
+  if (session.status === "pelanggaran") {
+    return {
+      status: 200,
+      body: { message: "Status pelanggaran sudah tercatat.", ...violationState(session, false) },
+    };
+  }
+  if (action === "leave") {
+    session.awayAt ??= Date.now();
+    return {
+      status: 200,
+      body: { message: "Status kehadiran ujian diperbarui.", ...violationState(session, false) },
+    };
+  }
+  // Sama dengan recordAwayViolationIfDue: dihitung dari waktu server.
+  let incremented = false;
+  if (
+    session.awayAt &&
+    !session.awayCounted &&
+    Date.now() - session.awayAt >= EXAM_GRACE_SECONDS * 1000
+  ) {
+    session.violations += 1;
+    session.awayCounted = true;
+    incremented = true;
+    if (session.violations >= EXAM_TOLERANCE) session.status = "pelanggaran";
+  }
+  const recorded = incremented || session.awayCounted;
+  if (action === "return") {
+    session.awayAt = null;
+    session.awayCounted = false;
+  }
+  return {
+    status: 200,
+    body: {
+      message: recorded ? "Pelanggaran ujian tercatat." : "Status kehadiran ujian diperbarui.",
+      ...violationState(session, recorded),
+    },
+  };
+});
+
+// Hanya untuk halaman ujian tiruan di bawah (server asli: POST /api/cbt/student-exams/:id/finish).
+route("POST", "/__mock/exams/:id/finish", ({ params }) => {
+  const session = examSessions.get(Number(params.id));
+  if (session) session.status = "selesai";
+  return { status: 200, body: { message: "Ujian selesai" } };
+});
+
+// Tiket sesi web (server/router/mobile/webSession.js, main). Mock tidak memakai
+// cookie: halaman ujian tiruan langsung dibuka.
+const webSessionCodes = new Set();
+route("POST", "/api/mobile/web-session", ({ req }) => {
+  const auth = authorize(req, MOBILE_ROLES);
+  if (!auth.user) return auth;
+  const code = `mock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  webSessionCodes.add(code);
+  return { status: 200, body: { code, expires_in: 60 } };
+});
+
+route("GET", "/api/mobile/web-session/:code", ({ params, query }) => {
+  if (!webSessionCodes.delete(params.code)) {
+    return { status: 401, text: "Tautan sudah dipakai. Buka ulang dari aplikasi." };
+  }
+  const next = query.get("next") || "/";
+  const safe = next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/api/") ? next : "/";
+  return { redirect: safe };
+});
+
+// Halaman ujian web tiruan: jembatan sama dengan
+// client/src/module/cbt/student/appBridge.js (window.__educoreExam).
+route("GET", "/computer-based-test/start", ({ query }) => ({
+  status: 200,
+  html: mockExamPage(Number(query.get("exam_id")), query.get("exam_name") || "Ujian"),
+}));
+
+function mockExamPage(examId, examName) {
+  const name = String(examName).replaceAll("-", " ").replace(/[<>&"]/g, "");
+  return `<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${name}</title>
+<style>body{font-family:sans-serif;margin:0;padding:16px;background:#fafafa;color:#141414}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px}
+button{height:40px;border:0;border-radius:6px;background:#3730AA;color:#fff;font-weight:600;padding:0 16px}
+#away{display:none;position:fixed;inset:0;background:rgba(22,17,94,.9);color:#fff;align-items:center;justify-content:center;flex-direction:column;font-size:18px}
+#away b{font-size:48px}</style></head><body>
+<div class="card"><h3>${name}</h3><div>Pelanggaran: <span id="strike">0</span>/${EXAM_TOLERANCE}</div></div>
+<div class="card"><p>1. Soal contoh dari mock server.</p>
+<label><input type="radio" name="q1"> A. Pilihan pertama</label><br>
+<label><input type="radio" name="q1"> B. Pilihan kedua</label></div>
+<button id="finish">Selesai</button>
+<div id="away"><div>Kembali ke ujian dalam</div><b id="count">${EXAM_GRACE_SECONDS}</b><div id="note"></div></div>
+<script>
+var post = function (m) { window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(m)); };
+var away = document.getElementById("away"), count = document.getElementById("count"), note = document.getElementById("note");
+var timer = null, left = 0;
+window.__educoreExam = { receive: function (m) {
+  if (m.type === "leave") {
+    left = ${EXAM_GRACE_SECONDS}; count.textContent = left; note.textContent = ""; away.style.display = "flex";
+    clearInterval(timer); timer = setInterval(function () { left = Math.max(0, left - 1); count.textContent = left; }, 1000);
+  }
+  if (m.type === "return") {
+    clearInterval(timer); var p = m.payload || {};
+    document.getElementById("strike").textContent = p.strike_count || 0;
+    note.textContent = p.recorded ? "Pelanggaran tercatat" : "Aman, belum lewat batas";
+    setTimeout(function () { away.style.display = "none"; }, 1200);
+    if (p.kicked) post({ type: "exam:kicked" });
+  }
+} };
+document.getElementById("finish").onclick = function () {
+  fetch("/__mock/exams/${examId}/finish", { method: "POST" }).then(function () { post({ type: "exam:finished" }); });
+};
+post({ type: "exam:ready" });
+</script></body></html>`;
+}
+
 route("GET", "/api/cbt/mobile/exams", ({ req }) => {
   const { student, error } = requireStudentFeature(req, "cbt_exams");
   if (error) return error;
@@ -1217,8 +1408,10 @@ route("GET", "/api/cbt/mobile/exams", ({ req }) => {
     { name: "Kuis Fiqih", subject: 5, active: false, attempt: "submitted", duration: 30 },
   ].map((exam, index) => {
     const subject = subjectAt(exam.subject);
+    const id = student.id * 100 + index;
+    const session = examSessionOf(id, exam.attempt);
     return {
-      id: student.id * 100 + index,
+      id,
       name: exam.name,
       subject_name: subject.name,
       teacher_name: subject.teacher_name,
@@ -1227,12 +1420,15 @@ route("GET", "/api/cbt/mobile/exams", ({ req }) => {
       start_at: null,
       end_at: null,
       status: exam.active ? "active" : "finished",
-      attempt_status: exam.attempt,
+      attempt_status: attemptOf(session),
       attempt_started_at: exam.attempt === "not_started" ? null : `${addDays(jakartaNow().date, -index)}T07:30:00+07:00`,
       score: null,
     };
   });
-  return { status: 200, body: { web_path: "/siswa/jadwal-ujian", exams } };
+  return {
+    status: 200,
+    body: { web_path: "/siswa/jadwal-ujian", exam_web_path: "/computer-based-test/start", exams },
+  };
 });
 
 route("GET", "/api/finance/mobile/class-cash", ({ req }) => {
@@ -1637,6 +1833,21 @@ const server = http.createServer(async (req, res) => {
   const params = Object.fromEntries(match.r.keys.map((k, i) => [k, match.m[i + 1]]));
   try {
     const result = match.r.handler({ req, body, params, query: url.searchParams });
+    if (result.redirect) {
+      res.writeHead(302, { Location: result.redirect, "Cache-Control": "no-store" });
+      res.end();
+      console.log(`${req.method} ${url.pathname} → 302 ${result.redirect} (${Date.now() - started} ms)`);
+      return;
+    }
+    if (result.html !== undefined || result.text !== undefined) {
+      const isHtml = result.html !== undefined;
+      res.writeHead(result.status, {
+        "Content-Type": `${isHtml ? "text/html" : "text/plain"}; charset=utf-8`,
+      });
+      res.end(isHtml ? result.html : result.text);
+      console.log(`${req.method} ${url.pathname}${url.search} → ${result.status} (${Date.now() - started} ms)`);
+      return;
+    }
     if (result.file) {
       res.writeHead(200, {
         "Content-Type": result.file.type,

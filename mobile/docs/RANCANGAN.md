@@ -409,8 +409,8 @@ Endpoint khusus siswa (`schedule`, `subjects`, `exams`, `class-cash`) memakai ke
                                   "attachments": [ { "name": "Ringkasan.pdf", "url": "/assets/lms/…" } ] } ] } ] }
 
 // GET /api/cbt/mobile/exams — ujian aktif kelas siswa + ujian yang pernah ia ikuti.
-// Ujian tetap dikerjakan di website (token pengawas + layar ujian khusus):
-// aplikasi membuka https://<domain><web_path>. CBT dibuka-tutup lewat c_exam.is_active
+// Server tanpa fitur student:cbt_take: ujian dikerjakan di website (token pengawas + layar ujian khusus),
+// aplikasi membuka https://<domain><web_path>. Dengan fitur itu, ujian dikerjakan di aplikasi (§4.7). CBT dibuka-tutup lewat c_exam.is_active
 // tanpa jam, jadi start_at/end_at saat ini selalu null (disiapkan bila nanti ada jadwal).
 { "web_path": "/siswa/jadwal-ujian",
   "exams": [ { "id": 55, "name": "Penilaian Harian Bab 2", "subject_name": "Matematika",
@@ -429,6 +429,80 @@ Endpoint khusus siswa (`schedule`, `subjects`, `exams`, `class-cash`) memakai ke
                       "description": "Iuran mingguan", "student_name": "Ahmad Fauzi" } ],
   "notice": "..." }
 ```
+
+### 4.7 Mengerjakan ujian CBT di aplikasi
+
+Diputuskan 2026-12-02. Siswa bisa mengerjakan ujian langsung dari aplikasi dengan aturan yang sama seperti di website. Server lama yang belum mengumumkan fiturnya tetap memakai perilaku §4.6, yaitu membuka website di browser.
+
+**Pendekatan: WebView + penjaga native.** Halaman ujian web (`/computer-based-test/start?exam_id=`) dibuka di dalam WebView. Aturan ujian, tampilan 6 tipe soal (pilihan ganda, pilihan ganda kompleks, esai, isian singkat, benar/salah, menjodohkan), media, dan teks Arab tetap satu sumber di web. Perbaikan CBT di `main` langsung ikut ke aplikasi. Sisi native hanya menambah penjagaan yang tidak bisa dilakukan browser.
+
+**Aturan yang sudah dijaga server** (`server/router/cbt/RouterExam.js`, tidak perlu ditulis ulang):
+
+| Aturan | Endpoint |
+|---|---|
+| Token pengawas, ujian aktif (`is_active`), kelas & tingkat cocok | `POST /api/cbt/student-exams/enter` |
+| Status `pelanggaran` / `selesai` / `mengerjakan` menolak masuk ulang | `enter` |
+| Urutan soal acak dikunci per siswa (`question_order`) | `GET /api/cbt/student-exams/:id/questions` |
+| Sisa waktu dari sesi server (`remaining_seconds`) | info ujian |
+| Pelanggaran: masa tenggang `violation_duration_seconds`, toleransi `violation_tolerance`, dikeluarkan bila batas tercapai | `POST /api/cbt/student-exams/:id/violation` (`leave` / `return` / `expire`) |
+| Simpan jawaban, selesai | `POST …/answers`, `POST …/finish` |
+
+Masa tenggang dihitung server dari `NOW() - away_started_at` (`recordAwayViolationIfDue`). Timer di HP hanya untuk tampilan, jadi timer yang terhenti saat aplikasi di background tidak mengubah hasil.
+
+**Apa yang dihitung keluar ujian.** Semua kejadian di bawah ini memakai satu aturan yang sama dengan pindah tab di web: kirim `leave` → masa tenggang berjalan → kembali sebelum habis aman, lewat dari itu pelanggaran bertambah.
+
+| Kejadian | Deteksi |
+|---|---|
+| Pindah aplikasi, tombol Home/Recent, layar dikunci | `AppState` → `background` |
+| Panel notifikasi, telepon masuk, dialog sistem | `AppState` → `inactive` dan kehilangan fokus jendela |
+| Chat bubble, jendela mengambang, pop-up aplikasi lain | kehilangan fokus jendela (`onWindowFocusChanged`) |
+| Split screen / multi-window dibuka di tengah ujian | `isInMultiWindowMode` (dihitung keluar sampai kembali layar penuh) |
+
+`AppState` saja tidak cukup, karena di split screen Android tetap melaporkan `active`. Karena itu dibuat modul native kecil `mobile/modules/exam-guard/` (Expo Modules API, modul lokal yang ikut prebuild) yang meneruskan `onWindowFocusChanged` dan `onMultiWindowModeChanged` dari Activity. Ini kode native di luar config plugin; **disetujui 2026-12-02** sebagai pengecualian `mobile/CLAUDE.md` §1. Modul hanya ada di development/preview/production build. Di Expo Go dan Jest, `modules/exam-guard/index.js` melapor "fokus, bukan split screen", jadi hanya baris `AppState` yang terdeteksi. Kejadian yang beruntun (mis. `inactive` lalu `background`) digabung jadi satu `leave` sampai aplikasi kembali fokus.
+
+Paket baru (semua lewat `npx expo install`): `react-native-webview`, `expo-screen-capture`, `expo-navigation-bar`.
+
+**Penjagaan tambahan di aplikasi** (lebih ketat dari web):
+- `FLAG_SECURE` (`expo-screen-capture`): screenshot dan rekam layar diblokir, layar ujian kosong di daftar Recent.
+- Tombol Back diblokir (`BackHandler`). Keluar ujian hanya lewat tombol Selesai di halaman. Ini pengecualian dari aturan "Back kembali satu layar" (`mobile/CLAUDE.md` §5), khusus layar ujian.
+- Status bar dan navigation bar disembunyikan (mode imersif).
+- Masuk ujian ditolak saat masih split screen: "Tutup mode layar terpisah untuk memulai ujian."
+- Yang tetap tidak bisa dicegah di HP pribadi: perangkat kedua dan aplikasi overlay yang tidak mengambil fokus. Lock task (kios) butuh perangkat milik sekolah, jadi tidak dipakai.
+
+**Satu sumber deteksi: native.** Saat aplikasi di background, JavaScript di WebView ikut dijeda, jadi `visibilitychange` di halaman tidak bisa diandalkan. Aturannya:
+1. Halaman ujian web punya **mode aplikasi** (`window.ReactNativeWebView` ada). Di mode ini halaman mematikan listener `visibilitychange`/`pagehide`/`keydown` miliknya, supaya pelanggaran tidak tercatat dua kali.
+2. Native mengirim `leave`/`return` dengan Bearer ke `POST /api/cbt/mobile/exams/:id/violation`. Ini pembungkus di `server/router/cbt/mobile/` yang memanggil `settleStudentAway` yang sama dengan web, karena aplikasi hanya boleh memanggil `/api/<domain>/mobile/*` (`mobile/CLAUDE.md` §2). Aplikasi tidak mengirim `expire`, karena `return` sudah memicu perhitungan di server. Halaman web tetap boleh mengirim `expire` sendiri (cookie) saat ia masih terlihat, mis. di split screen atau di balik panel notifikasi, supaya hitung mundurnya langsung berubah jadi "pelanggaran tercatat". Server mencegah hitungan ganda (`away_counted`).
+3. Hasilnya (`strike_count`, `recorded`, `kicked`) diteruskan ke halaman lewat `postMessage`. Halaman menampilkan overlay hitung mundur dan jumlah pelanggaran yang sama seperti di web.
+4. Halaman memberi tahu native lewat `postMessage` saat ujian selesai atau siswa dikeluarkan (`{ type: "exam:finished" | "exam:kicked" }`). Native lalu menutup WebView dan kembali ke daftar ujian.
+
+**Gangguan jaringan & aplikasi ditutup paksa.**
+- Tidak ada antrean offline (`mobile/CLAUDE.md` §5). Selama layar ujian terbuka, `leave`/`return` yang gagal dicoba ulang beberapa kali. `return` hanya dikirim setelah `leave`-nya berhasil, dan banner "Tidak ada koneksi internet" tampil di atas WebView. Penyimpanan jawaban tetap diurus halaman web.
+- Bila aplikasi dimatikan saat di background, `leave` sudah tercatat. Ujian itu tampil dengan tombol **Lanjutkan ujian** (`attempt_status: "in_progress"`). Setiap kali layar ujian dibuka, aplikasi lebih dulu mengirim `return`, jadi server yang memutuskan apakah masa tenggang terlewat.
+- Batasan: bila `leave` tidak pernah sampai ke server (mis. sinyal mati tepat saat keluar), kepergian itu tidak terhitung. Waktu dari HP tidak dipakai karena tidak bisa dipercaya.
+- Bila siswa tidak pernah kembali, status tetap `mengerjakan` dengan tanda keluar, dan pengawas yang memutuskan.
+
+**Alur masuk ujian.**
+1. Daftar ujian (`GET /api/cbt/mobile/exams`) → **Mulai ujian** / **Lanjutkan ujian** → layar penuh `/exam` (rute `src/app/exam.jsx`, tanpa tab bar). Layar ini mengirim `return` untuk membaca status sesi. Bila `belum_masuk`, layar menampilkan form **Masukkan token ujian** → `POST /api/cbt/mobile/exams/:id/enter` `{ token }` dengan Bearer. Endpoint ini pembungkus logika `POST /api/cbt/student-exams/enter`; fungsinya dipindah ke helper bersama, bukan disalin. Pesan status (`pelanggaran`, `selesai`, `mengerjakan`) ditampilkan seperti `JoinExamModal` di web. Status `mengerjakan` langsung melanjutkan ke langkah 2.
+2. Aplikasi meminta tiket sesi web: `POST /api/mobile/web-session` (Bearer) → `{ "code": "…", "expires_in": 60 }`. Kode acak, sekali pakai, berlaku 60 detik, terikat ke sesi mobile (`sid`).
+3. WebView membuka `GET /api/mobile/web-session/<code>?next=/computer-based-test/start?exam_id=55&app=1`. Server memasang cookie `token` httpOnly lalu redirect ke `next`. `next` hanya boleh path internal. Token Bearer tidak pernah masuk ke JavaScript halaman.
+4. Mencabut sesi mobile (logout, ganti kata sandi) juga mematikan cookie WebView, karena `authorize.js` mengecek `sid` yang sama (§7 langkah 8).
+
+**Kunci fitur.** `student:cbt_take`, diumumkan `server/router/cbt/mobile/features.js` bersama `student:cbt_exams`. Tanpa kunci ini aplikasi tetap membuka `web_path` di browser seperti §4.6. Respons `GET /api/cbt/mobile/exams` tidak berubah, jadi aplikasi versi lama tetap jalan.
+
+**Prasyarat keamanan (sudah diperbaiki di `main`).** Respons `GET /api/cbt/student-exams/:id/questions` dulu membawa `is_correct` di `options`, dan opsi isian singkat berisi daftar jawaban yang diterima. Sekarang `is_correct` tidak diambil dan opsi esai/isian singkat tidak dikirim. Soal menjodohkan masih terbuka (§10 poin 4).
+
+**Pembagian kerja:**
+
+| Branch | Pekerjaan | File |
+|---|---|---|
+| `main` | Buang `is_correct` dari soal untuk siswa | `server/router/cbt/RouterExam.js` |
+| `main` | Tiket sesi web (`POST /api/mobile/web-session`, `GET /api/mobile/web-session/:code`) | `server/router/mobile/` |
+| `main` | Mode aplikasi di halaman ujian: matikan listener sendiri, terima/kirim `postMessage`, layout 360px | `client/src/module/cbt/student/view/ExamInterface.jsx` |
+| `main` | `POST /api/cbt/mobile/exams/:id/enter` dan `…/violation` (memakai helper bersama dengan endpoint web) | `server/router/cbt/mobile/`, `server/router/cbt/RouterExam.js` |
+| `main` | Umumkan `student:cbt_take` | `server/router/cbt/mobile/features.js` |
+| `feature/mobile` | Layar token, layar ujian WebView, `exam-guard`, `FLAG_SECURE`, blokir Back, mode imersif, antrean `leave`/`return`, lanjutkan ujian `in_progress` | `mobile/` |
+
+Urutan: pekerjaan `main` dulu (perbaikan `is_correct` paling awal), lalu aplikasi. Bagian aplikasi bisa dimulai paralel memakai mock API.
 
 ## 5. Notifikasi absensi datang & pulang
 
@@ -562,7 +636,8 @@ mobile/
 ├── eas.json                 # profil development / preview / production
 ├── eslint.config.js         # eslint-config-expo
 ├── package.json             # terpisah dari root dan client; jest-expo
-├── mock/                    # mock API (belum diisi)
+├── mock/                    # mock API + halaman ujian tiruan (token ABC123)
+├── modules/exam-guard/      # modul native lokal: fokus jendela & split screen (§4.7)
 ├── src/
 │   ├── app/                 # expo-router (konvensi SDK 58: rute di src/app)
 │   │   ├── _layout.jsx      # provider: Redux, font, notifikasi
@@ -649,8 +724,14 @@ Sudah diputuskan (2026-11-28):
 - semua layanan di paket gratis, tanpa OTA (§9.5);
 - closed testing memakai sekolah pilot.
 
+Sudah diputuskan (2026-12-02):
+- ujian CBT bisa dikerjakan di aplikasi lewat WebView + penjaga native, dengan aturan server yang sama dengan web (§4.7);
+- panel notifikasi, telepon masuk, pindah aplikasi, jendela mengambang, dan split screen dihitung keluar ujian dengan masa tenggang yang sama seperti pindah tab di web;
+- modul native lokal `modules/exam-guard` disetujui sebagai pengecualian `mobile/CLAUDE.md` §1.
+
 Masih terbuka:
 
 1. **Jenis akun Play Console** (perorangan atau organisasi, §9.2). Biayanya sama, US$25.
 2. **Enhanced push security**: pasang `EXPO_ACCESS_TOKEN` di setiap server sekolah (gratis, mencegah pihak lain mengirim push memakai token perangkat yang bocor)? Usulan: ya, diaktifkan sebelum rilis production.
 3. **Aplikasi iOS** di masa depan? Rancangan ini sudah siap (Expo), tetapi v1 hanya Android (`platforms: ["android"]`). Akun Apple Developer **berbayar** (US$99/tahun), jadi butuh keputusan biaya tersendiri.
+4. **Kunci jawaban soal menjodohkan** (§4.7): pasangan kiri–kanan soal tipe 6 bisa ditebak dari id opsi di respons soal siswa. Perbaikannya butuh mengubah bentuk jawaban dan penilaian di `RouterExam.js` (`main`). Masalah ini juga ada di web.

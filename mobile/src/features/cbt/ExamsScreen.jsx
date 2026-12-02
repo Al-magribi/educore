@@ -1,5 +1,6 @@
 // Ujian (CBT) siswa: jadwal ujian, status pengerjaan, dan nilai, setara menu
-// CBT → Jadwal Ujian di website. Ujian dikerjakan di website sekolah.
+// CBT → Jadwal Ujian di website. Ujian dikerjakan di aplikasi bila sekolah
+// mendukung (student:cbt_take, §4.7), selain itu di website sekolah.
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 
@@ -13,7 +14,7 @@ import {
   Skeleton,
 } from "../../ui";
 import { useGetExamsQuery } from "./api";
-import ExamCard, { useOpenExamWebsite } from "./ExamCard";
+import ExamCard, { useStartExam } from "./ExamCard";
 import { groupExams } from "./examFormat";
 
 const TABS = [
@@ -31,7 +32,7 @@ export default function ExamsScreen() {
   // "Mendatang" hanya bila server mengirim ujian terjadwal (CBT saat ini dibuka-tutup pengawas).
   const tabs = TABS.filter((t) => t.key !== "upcoming" || groups.upcoming.length > 0);
   const tab = tabs.find((t) => t.key === (picked ?? initial)) ?? tabs[0];
-  const openWebsite = useOpenExamWebsite(data?.web_path);
+  const { inApp, start } = useStartExam(data?.web_path);
 
   let body;
   if (isLoading) {
@@ -55,7 +56,11 @@ export default function ExamsScreen() {
         {tab.key === "active" && list.length > 0 ? (
           <InlineAlert
             tone="info"
-            message="Ujian dikerjakan di website sekolah. Siapkan token dari pengawas, lalu masuk dengan akun yang sama."
+            message={
+              inApp
+                ? "Siapkan token dari pengawas. Selama ujian, membuka notifikasi, aplikasi lain, atau layar terpisah dihitung keluar ujian."
+                : "Ujian dikerjakan di website sekolah. Siapkan token dari pengawas, lalu masuk dengan akun yang sama."
+            }
           />
         ) : null}
         {list.length === 0 ? (
@@ -63,7 +68,7 @@ export default function ExamsScreen() {
         ) : (
           <View style={styles.list}>
             {list.map((exam) => (
-              <ExamCard key={exam.id} exam={exam} onOpenWebsite={openWebsite} />
+              <ExamCard key={exam.id} exam={exam} onStart={start} inApp={inApp} />
             ))}
           </View>
         )}
