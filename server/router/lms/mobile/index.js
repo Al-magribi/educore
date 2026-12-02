@@ -21,9 +21,32 @@ const router = Router();
 
 startMobileAttendanceNotifier();
 
+/**
+ * Anak milik orang tua yang aktif dan terdaftar di kelas pada periode aktif
+ * homebase-nya. Anak yang sudah lulus/keluar (tidak ada enrollment periode aktif)
+ * tidak ditampilkan di aplikasi (RANCANGAN.md §4.5 "Anak yang ditampilkan").
+ */
 const childIdsOf = async (db, parentUserId) => {
   const result = await db.query(
-    `SELECT student_id FROM public.u_parent_students WHERE parent_user_id = $1`,
+    `SELECT ps.student_id
+       FROM public.u_parent_students ps
+       JOIN public.u_students s ON s.user_id = ps.student_id
+       JOIN public.u_users u ON u.id = s.user_id
+       JOIN LATERAL (
+         SELECT p.id
+           FROM public.a_periode p
+          WHERE p.homebase_id = s.homebase_id
+            AND p.is_active = true
+          ORDER BY p.id DESC
+          LIMIT 1
+       ) ap ON true
+      WHERE ps.parent_user_id = $1
+        AND u.is_active IS DISTINCT FROM false
+        AND EXISTS (
+          SELECT 1 FROM public.u_class_enrollments ce
+           WHERE ce.student_id = s.user_id AND ce.periode_id = ap.id
+        )
+      ORDER BY ps.student_id`,
     [parentUserId],
   );
   return result.rows.map((row) => Number(row.student_id));
