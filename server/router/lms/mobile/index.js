@@ -1,5 +1,5 @@
 // /api/lms/mobile/* untuk aplikasi Android siswa & orang tua (milik feature/lms).
-// Kontrak: mobile/docs/RANCANGAN.md §4.4. Wajib kompatibel ke belakang: aplikasi
+// Kontrak: mobile/docs/RANCANGAN.md §4.4–§4.6. Wajib kompatibel ke belakang: aplikasi
 // versi lama tetap dipakai, jadi field hanya boleh ditambah, tidak diubah/dihapus.
 import { Router } from "express";
 
@@ -16,6 +16,7 @@ import {
 } from "./attendanceView.js";
 import { startMobileAttendanceNotifier } from "./notify.js";
 import parentMenu from "./parentMenu.js";
+import studentMenu from "./studentMenu.js";
 
 const router = Router();
 
@@ -128,7 +129,9 @@ router.get(
   }),
 );
 
-// Menu orang tua: /academic-report, /points (§4.5 tahap 1).
+// Laporan akademik & poin untuk orang tua (§4.5 tahap 1) dan siswa (§4.6).
 router.use(parentMenu);
+// Menu khusus siswa: /schedule, /subjects, /subjects/:id (§4.6).
+router.use(studentMenu);
 
 export default router;

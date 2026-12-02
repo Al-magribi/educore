@@ -1,5 +1,5 @@
-// Menu orang tua di aplikasi mobile: Laporan Akademik & Poin Siswa
-// (mobile/docs/RANCANGAN.md §4.5, tahap 1). Angka dihitung oleh fungsi yang
+// Menu Laporan Akademik & Poin Siswa di aplikasi mobile, untuk orang tua
+// (mobile/docs/RANCANGAN.md §4.5, tahap 1) dan siswa (§4.6). Angka dihitung oleh fungsi yang
 // sama dengan halaman web; di sini hanya bentuk datanya yang disusun ulang.
 // Wajib kompatibel ke belakang: field hanya boleh ditambah.
 import { Router } from "express";
@@ -14,47 +14,32 @@ import {
 } from "../academicReport.js";
 import { getStudentPointOverview } from "../RouterPoint.js";
 import { loadStudents, publicStudent, todayJakarta } from "./attendanceView.js";
+import { loadActiveChild, loadActiveStudent, NO_ACTIVE_CLASS } from "./studentContext.js";
 
 const router = Router();
 
 const NO_ACCESS = "Anda tidak memiliki akses ke data siswa ini.";
 
 /**
- * Anak milik orang tua yang terdaftar di kelas pada periode aktif satuannya.
- * Anak yang lulus/keluar → null (dibalas 403, §4.5 "Anak yang ditampilkan").
+ * Siswa yang datanya diminta. Orang tua: student_id dari query + cek kepemilikan.
+ * Siswa: dirinya sendiri, student_id diabaikan (RANCANGAN.md §4.6).
+ * Mengembalikan { child, student } atau mengirim error.
  */
-const loadActiveChild = async (db, parentUserId, studentId) => {
-  const result = await db.query(
-    `SELECT s.user_id AS student_id,
-            s.homebase_id,
-            ap.id AS periode_id,
-            ap.name AS periode_name,
-            ce.class_id
-       FROM public.u_parent_students ps
-       JOIN public.u_students s ON s.user_id = ps.student_id
-       JOIN public.u_users u ON u.id = s.user_id
-       JOIN LATERAL (
-         SELECT p.id, p.name
-           FROM public.a_periode p
-          WHERE p.homebase_id = s.homebase_id
-            AND p.is_active = true
-          ORDER BY p.id DESC
-          LIMIT 1
-       ) ap ON true
-       JOIN public.u_class_enrollments ce
-         ON ce.student_id = s.user_id
-        AND ce.periode_id = ap.id
-      WHERE ps.parent_user_id = $1
-        AND ps.student_id = $2
-        AND u.is_active IS DISTINCT FROM false
-      LIMIT 1`,
-    [parentUserId, studentId],
-  );
-  return result.rows[0] || null;
-};
-
-/** student_id dari query + cek kepemilikan. Mengembalikan { child, student } atau mengirim error. */
 const resolveChild = async (req, res, db) => {
+  if (req.user.role === "student") {
+    const child = await loadActiveStudent(db, req.user.id);
+    if (!child) {
+      res.status(403).json({ message: NO_ACTIVE_CLASS });
+      return null;
+    }
+    const [student] = await loadStudents(db, [req.user.id]);
+    if (!student) {
+      res.status(404).json({ message: "Data siswa tidak ditemukan." });
+      return null;
+    }
+    return { child, student: publicStudent(student) };
+  }
+
   const studentId = Number.parseInt(req.query.student_id, 10);
   if (!Number.isInteger(studentId) || studentId <= 0) {
     res.status(400).json({ message: "student_id wajib diisi." });
@@ -134,10 +119,10 @@ const toAppSubject = (report) => {
   };
 };
 
-// GET /api/lms/mobile/academic-report?student_id=&month=1..12
+// GET /api/lms/mobile/academic-report?student_id=&month=1..12 (siswa: tanpa student_id)
 router.get(
   "/academic-report",
-  authorize("parent"),
+  authorize("student", "parent"),
   withQuery(async (req, res, db) => {
     let month;
     if (req.query.month === undefined || req.query.month === "") {
@@ -209,10 +194,10 @@ const toAppRules = (groups = []) =>
       })),
     }));
 
-// GET /api/lms/mobile/points?student_id=
+// GET /api/lms/mobile/points?student_id= (siswa: tanpa student_id)
 router.get(
   "/points",
-  authorize("parent"),
+  authorize("student", "parent"),
   withQuery(async (req, res, db) => {
     const resolved = await resolveChild(req, res, db);
     if (!resolved) return undefined;
