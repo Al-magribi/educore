@@ -1,4 +1,4 @@
-// Isi kartu ringkasan Beranda orang tua. Fungsi murni agar mudah diuji:
+// Isi kartu ringkasan Beranda (siswa & orang tua). Fungsi murni agar mudah diuji:
 // menerima respons endpoint menu (bentuknya di RANCANGAN.md §4.5) dan
 // mengembalikan { value, note, tone } untuk SummaryTile.
 import { formatRupiah } from "../finance/financeFormat";
@@ -33,6 +33,16 @@ export function savingsTile(data) {
   return {
     value: formatRupiah(summary.balance ?? 0),
     note: count > 0 ? `${count} transaksi` : "Belum ada transaksi",
+  };
+}
+
+/** Uang kas kelas (siswa): saldo kelas + iuran siswa sendiri. @returns {TileText} */
+export function classCashTile(data) {
+  if (data?.notice) return { value: "–", note: data.notice };
+  const paid = Number(data?.contribution?.paid_total) || 0;
+  return {
+    value: formatRupiah(data?.summary?.balance ?? 0),
+    note: paid > 0 ? `Iuranmu ${formatRupiah(paid)}` : "Belum ada iuran tercatat",
   };
 }
 

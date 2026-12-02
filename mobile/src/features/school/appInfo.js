@@ -53,3 +53,6 @@ export function resolveLogoUrl(baseUrl, logoUrl) {
   if (!baseUrl) return null;
   return `${baseUrl.replace(/\/+$/, "")}/${logoUrl.replace(/^\/+/, "")}`;
 }
+
+/** URL absolut di server sekolah untuk path/URL dari respons (lampiran, halaman web). */
+export const resolveSchoolUrl = resolveLogoUrl;

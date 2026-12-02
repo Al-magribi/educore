@@ -96,7 +96,7 @@ export default function BillsScreen() {
     body = <Skeleton lines={5} />;
   } else if (home.error && !home.data) {
     body = <ErrorState error={home.error} onRetry={home.refetch} retrying={home.isFetching} />;
-  } else if (students.length === 0) {
+  } else if (isParent && students.length === 0) {
     body = (
       <EmptyState
         title="Belum ada anak di tahun ajaran ini"

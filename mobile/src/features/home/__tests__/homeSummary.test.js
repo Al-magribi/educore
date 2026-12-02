@@ -1,4 +1,4 @@
-import { billsTile, pointsTile, savingsTile, tahfizTile } from "../homeSummary";
+import { billsTile, classCashTile, pointsTile, savingsTile, tahfizTile } from "../homeSummary";
 
 describe("ringkasan Beranda", () => {
   it("tagihan: sisa + jumlah tagihan belum lunas", () => {
@@ -25,6 +25,16 @@ describe("ringkasan Beranda", () => {
     expect(savingsTile({ notice: "Belum ada periode aktif." }).note).toBe(
       "Belum ada periode aktif.",
     );
+  });
+
+  it("kas kelas: saldo kelas dan iuran siswa", () => {
+    const paid = classCashTile({ summary: { balance: 25000 }, contribution: { paid_total: 10000 } });
+    expect(paid.value).toMatch(/25\.000/);
+    expect(paid.note).toMatch(/^Iuranmu Rp.*10\.000$/);
+    expect(classCashTile({ summary: { balance: 0 }, contribution: {} }).note).toBe(
+      "Belum ada iuran tercatat",
+    );
+    expect(classCashTile({ notice: "Belum ada kelas." })).toEqual({ value: "–", note: "Belum ada kelas." });
   });
 
   it("tahfiz: persen capaian, atau belum ada target", () => {

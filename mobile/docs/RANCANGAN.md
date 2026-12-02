@@ -82,11 +82,12 @@ Pesan kegagalan (Bahasa Indonesia, dengan langkah berikutnya):
 
 | Tab | Siswa | Orang tua |
 |---|---|---|
-| **Beranda** | Kartu absensi hari ini (datang/pulang + status) dan ringkasan bulan ini | Pemilih anak (bila lebih dari 1) dan kartu absensi hari ini per anak |
-| **Absensi** | Kalender/daftar harian per bulan | Sama, untuk anak yang dipilih |
-| **Menu** | (belum ada; tab disembunyikan) | Menu seperti website orang tua, hanya yang fiturnya diumumkan server (§4.5) |
+| **Beranda** | Kartu identitas (nama, kelas, NIS), absensi hari ini, ujian berlangsung/mendatang, jadwal hari ini, ringkasan kehadiran bulan ini + kartu tabungan, kas kelas, hafalan, poin | Pemilih anak (bila lebih dari 1), absensi hari ini, ringkasan kehadiran + kartu tagihan, tabungan, hafalan, poin anak terpilih |
+| **Menu** | Pembelajaran: Absensi, Jadwal Pelajaran, Mata Pelajaran, Ujian (CBT), Laporan Akademik, Poin. Keuangan: Tabungan, Uang Kas Kelas. Tahfiz: Laporan Tahfiz (§4.6) | Pembelajaran: Absensi, Laporan Akademik, Poin. Keuangan: Pembayaran, Tabungan. Tahfiz. Data Siswa: Data, Berkas (§4.5) |
 | **Notifikasi** | Riwayat notifikasi, tanda belum dibaca | Sama |
 | **Akun** | Profil, sekolah, status izin notifikasi, Keluar, Ganti sekolah | Sama + daftar anak terhubung |
+
+Menu dan kartu Beranda hanya tampil bila fiturnya diumumkan server untuk role itu (§4.6). Produk tanpa domain tertentu (mis. `cbt-db-lms-tahfiz` tanpa finance, `cbt-db-lms-finance` tanpa tahfiz) tidak mengumumkan fiturnya, jadi menunya tidak muncul.
 
 Ketuk notifikasi absensi untuk membuka **Absensi** pada anak dan tanggal yang bersangkutan.
 
@@ -229,7 +230,7 @@ Tab **Menu** menampilkan menu website orang tua di produk `cbt-db-lms-finance` d
 | 4 | Database siswa (lihat + edit) | `student_profile` | `GET`/`PUT /api/database/mobile/student?student_id=` | `feature/db` |
 | 4 | Database siswa → Dokumen (lihat, unggah, ganti, hapus) | `student_documents` | `GET`/`POST /api/database/mobile/documents?student_id=`, `DELETE /api/database/mobile/documents/:id?student_id=`, `GET /api/database/mobile/documents/:id/file?student_id=` | `feature/db` |
 
-Keduanya khusus orang tua (`403` untuk siswa) dan memakai aturan akses anak yang sama dengan §4.4.
+Endpoint ini memakai aturan akses anak yang sama dengan §4.4. Siswa hanya boleh memanggil yang fiturnya diumumkan dengan awalan `student:` (§4.6), dan selalu mendapat datanya sendiri; sisanya (`finance_bills`, `student_profile`, `student_documents`) membalas `403` untuk siswa.
 
 ```jsonc
 // GET /api/lms/mobile/academic-report?student_id=101&month=10
@@ -356,6 +357,74 @@ Isi berkas butuh login, sedangkan penampil PDF/gambar Android tidak bisa membawa
 
 // GET /api/database/mobile/documents/12/file?student_id=101
 // Isi berkas (Content-Disposition: attachment)
+```
+
+### 4.6 Menu siswa (setara menu website siswa)
+
+Siswa memakai layar menu yang sama dengan orang tua, dengan data dirinya sendiri (`student_id` diabaikan server, §4.4), plus menu khusus siswa. Menu website siswa yang diacu: LMS (Mata Pelajaran, Poin Siswa), CBT (Jadwal Ujian), Keuangan (Laporan Tabungan, Laporan Uang Kas), Tahfiz (Laporan Tahfiz), serta jadwal pelajaran di dashboard siswa. Pembayaran, Data Siswa, dan Berkas Siswa tetap khusus orang tua.
+
+**Kunci fitur per role.** `mobile.features` lama hanya untuk orang tua dan endpoint-nya membalas `403` untuk siswa. Karena itu fitur untuk siswa diumumkan dengan awalan `student:`. Aplikasi menampilkan menu siswa hanya bila kunci berawalan itu ada (`src/features/school/features.js`), jadi server yang belum diperbarui tidak membuat siswa melihat error.
+
+| Menu siswa | Fitur (`mobile.features`) | Endpoint | Branch server |
+|---|---|---|---|
+| Laporan Akademik | `student:academic_report` | `GET /api/lms/mobile/academic-report?month=` (§4.5, siswa sendiri) | `feature/lms` |
+| Poin Siswa | `student:student_points` | `GET /api/lms/mobile/points` (§4.5) | `feature/lms` |
+| Jadwal Pelajaran + kartu Beranda | `student:lms_schedule` | `GET /api/lms/mobile/schedule` | `feature/lms` |
+| Mata Pelajaran | `student:lms_subjects` | `GET /api/lms/mobile/subjects`, `GET /api/lms/mobile/subjects/:id` | `feature/lms` |
+| Ujian (CBT) + kartu Beranda | `student:cbt_exams` | `GET /api/cbt/mobile/exams` | `main` (`server/router/cbt/mobile/`; CBT tidak punya `feature/*`) |
+| Tabungan | `student:finance_savings` | `GET /api/finance/mobile/savings` (§4.5) | `feature/finance` |
+| Uang Kas Kelas | `student:finance_class_cash` | `GET /api/finance/mobile/class-cash` | `feature/finance` |
+| Laporan Tahfiz | `student:tahfiz_report` | `GET /api/tahfiz/mobile/report` (§4.5) | `feature/tahfiz` |
+
+Fitur siswa per produk (diumumkan `server/router/<domain>/mobile/features.js` hanya bila domainnya ada di produk):
+
+| Produk | Menu siswa |
+|---|---|
+| `cbt-db-lms-finance-tahfiz` | Semua di tabel atas |
+| `cbt-db-lms-finance` | Semua kecuali Laporan Tahfiz |
+| `cbt-db-lms-tahfiz` | Semua kecuali Tabungan dan Uang Kas Kelas |
+
+Endpoint khusus siswa (`schedule`, `subjects`, `exams`, `class-cash`) memakai kelas siswa di periode aktif dan membalas `403` untuk orang tua. Siswa tanpa kelas aktif mendapat `notice` (bukan error), seperti §4.5.
+
+```jsonc
+// GET /api/lms/mobile/schedule — jadwal kelas seminggu. day: 1 = Senin … 7 = Minggu (ISO).
+{ "class_name": "XI IPA 1", "periode_name": "2026/2027", "today": 2,
+  "days": [ { "day": 1, "day_name": "Senin",
+              "entries": [ { "id": 10, "start_time": "07:00:00", "end_time": "07:45:00",
+                             "subject_id": 3, "subject_name": "Matematika", "teacher_name": "Pak Budi" } ] } ],
+  "notice": "..." /* bila belum ada kelas/jadwal */ }
+
+// GET /api/lms/mobile/subjects
+{ "class_name": "XI IPA 1", "periode_name": "2026/2027",
+  "subjects": [ { "id": 3, "name": "Matematika", "code": "MTK", "teacher_name": "Pak Budi",
+                  "chapter_count": 2, "content_count": 4 } ] }
+
+// GET /api/lms/mobile/subjects/3 — hanya mapel kelas siswa (404 untuk mapel lain).
+// body = HTML dari editor web; aplikasi menampilkannya sebagai teks biasa.
+// attachments[].url boleh relatif ("/assets/..."), dibuka di browser, jadi harus bisa diakses tanpa header login.
+{ "subject": { "id": 3, "name": "Matematika", "code": "MTK", "teacher_name": "Pak Budi" },
+  "chapters": [ { "id": 30, "title": "Bab 1", "description": "<p>…</p>",
+                  "contents": [ { "id": 300, "title": "Materi 1.1", "body": "<p>…</p>",
+                                  "video_urls": [ "https://www.youtube.com/watch?v=…" ],
+                                  "attachments": [ { "name": "Ringkasan.pdf", "url": "/assets/lms/…" } ] } ] } ] }
+
+// GET /api/cbt/mobile/exams — ujian kelas siswa. Ujian tetap dikerjakan di website
+// (token pengawas + layar ujian khusus): aplikasi membuka https://<domain><web_path>.
+{ "web_path": "/siswa/jadwal-ujian",
+  "exams": [ { "id": 55, "name": "Penilaian Harian Bab 2", "subject_name": "Matematika",
+               "teacher_name": "Pak Budi", "bank_type": "Ujian", "duration_minutes": 60,
+               "start_at": "2026-12-02T07:30:00+07:00", "end_at": "2026-12-02T09:00:00+07:00",
+               "status": "active",               // upcoming | active | finished (dari jadwal)
+               "attempt_status": "not_started",  // not_started | in_progress | submitted
+               "score": null } ] }               // null bila belum dinilai atau nilai disembunyikan guru
+
+// GET /api/finance/mobile/class-cash
+{ "class_name": "XI IPA 1", "periode_name": "2026/2027",
+  "summary": { "balance": 25000, "total_income": 50000, "total_expense": 25000 },
+  "contribution": { "paid_total": 10000, "paid_count": 2, "last_paid_at": "2026-12-01" }, // iuran siswa ini
+  "transactions": [ { "id": 9, "type": "income", "amount": 5000, "date": "2026-12-01",
+                      "description": "Iuran mingguan", "student_name": "Ahmad Fauzi" } ],
+  "notice": "..." }
 ```
 
 ## 5. Notifikasi absensi datang & pulang
@@ -499,7 +568,8 @@ mobile/
 │   │   ├── (auth)/login.jsx
 │   │   └── (tabs)/_layout.jsx, home.jsx, menu/ (Absensi + menu lain), notifications.jsx, account.jsx
 │   ├── api/                 # RTK Query: baseQuery dinamis (domain + Bearer), endpoint per domain
-│   ├── features/            # school, auth, home, attendance, notifications, account, app (slice + api + hooks + layar)
+│   ├── features/            # school, auth, home, attendance, notifications, account, app, menu,
+│   │                        # academic, points, finance, tahfiz, profile, documents, lms, cbt
 │   ├── push/                # registrasi token, handler tap, channel Android
 │   ├── storage/             # SecureStore (token), AsyncStorage (domain, info sekolah)
 │   ├── theme/               # tokens.js (palet, spacing, radius, tipografi)

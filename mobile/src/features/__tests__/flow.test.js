@@ -10,10 +10,12 @@ import { getToken } from "../../storage/authToken";
 import { academicApi } from "../academic/api";
 import { attendanceApi } from "../attendance/api";
 import { authApi } from "../auth/api";
+import { cbtApi } from "../cbt/api";
 import { financeApi } from "../finance/api";
 import { ROLE_DENIED_MESSAGE } from "../auth/roles";
 import { signIn, signOut } from "../auth/session";
 import { homeApi } from "../home/api";
+import { lmsApi } from "../lms/api";
 import { notificationsApi } from "../notifications/api";
 import { pointsApi } from "../points/api";
 import { documentsApi } from "../documents/api";
@@ -147,7 +149,10 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(store.getState().school).toMatchObject({
       status: "selected",
       school: { name: "SMA EduCore Demo" },
-      features: [
+    });
+    // Produk default mock: cbt-db-lms-finance-tahfiz.
+    expect(store.getState().school.features).toEqual(
+      expect.arrayContaining([
         "attendance_push",
         "academic_report",
         "student_points",
@@ -156,8 +161,12 @@ describe("alur aplikasi terhadap mock server", () => {
         "tahfiz_report",
         "student_profile",
         "student_documents",
-      ],
-    });
+        "student:lms_subjects",
+        "student:cbt_exams",
+        "student:finance_class_cash",
+        "student:tahfiz_report",
+      ]),
+    );
   });
 
   it("salah kata sandi → pesan server, tanpa token", async () => {
@@ -215,7 +224,7 @@ describe("alur aplikasi terhadap mock server", () => {
     await store.dispatch(signOut());
   });
 
-  it("orang tua: laporan akademik & poin anak; siswa dan anak lain ditolak", async () => {
+  it("orang tua: laporan akademik & poin anak; anak lain ditolak", async () => {
     const store = await setupStore();
     await store.dispatch(signIn({ username: "ortu", password: "ortu123" }));
 
@@ -246,13 +255,68 @@ describe("alur aplikasi terhadap mock server", () => {
     expect(denied.error).toMatchObject({ status: 403 });
     await store.dispatch(signOut());
 
-    const studentStore = await setupStore();
-    await studentStore.dispatch(signIn({ username: "siswa", password: "siswa123" }));
-    const forStudent = await run(studentStore, academicApi.endpoints.getAcademicReport, {
-      studentId: 101,
-    });
-    expect(forStudent.error).toMatchObject({ status: 403 });
-    await studentStore.dispatch(signOut());
+  });
+
+  it("siswa: menu laporan memakai data dirinya sendiri, tagihan tetap khusus orang tua", async () => {
+    const store = await setupStore();
+    expect(store.getState().school.features).toEqual(
+      expect.arrayContaining(["student:academic_report", "student:cbt_exams"]),
+    );
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+
+    // student_id anak lain diabaikan: siswa selalu mendapat datanya sendiri.
+    const report = await run(store, academicApi.endpoints.getAcademicReport, {
+      studentId: 102,
+    }).unwrap();
+    expect(report.student.id).toBe(101);
+    const points = await run(store, pointsApi.endpoints.getStudentPoints, { studentId: 101 }).unwrap();
+    expect(points.student.id).toBe(101);
+    const savings = await run(store, financeApi.endpoints.getSavings, { studentId: 101 }).unwrap();
+    expect(savings.student.id).toBe(101);
+    const tahfiz = await run(store, tahfizApi.endpoints.getTahfizReport, { studentId: 101 }).unwrap();
+    expect(tahfiz.summary.target_ayahs).toBeGreaterThan(0);
+
+    const bills = await run(store, financeApi.endpoints.getBills, { studentId: 101 });
+    expect(bills.error).toMatchObject({ status: 403 });
+    await store.dispatch(signOut());
+  });
+
+  it("siswa: jadwal, mata pelajaran, ujian CBT, dan uang kas", async () => {
+    const store = await setupStore();
+    await store.dispatch(signIn({ username: "siswa", password: "siswa123" }));
+
+    const schedule = await run(store, lmsApi.endpoints.getSchedule).unwrap();
+    expect(schedule.days.length).toBeGreaterThan(0);
+    expect(schedule.today).toBeGreaterThanOrEqual(1);
+    expect(schedule.days[0].entries[0]).toMatchObject({ start_time: "07:00:00" });
+
+    const subjects = await run(store, lmsApi.endpoints.getSubjects).unwrap();
+    expect(subjects.subjects.length).toBeGreaterThan(0);
+    const detail = await run(store, lmsApi.endpoints.getSubjectDetail, {
+      subjectId: subjects.subjects[0].id,
+    }).unwrap();
+    expect(detail.subject.id).toBe(subjects.subjects[0].id);
+    expect(detail.chapters[0].contents[0].video_urls.length).toBe(1);
+    const missing = await run(store, lmsApi.endpoints.getSubjectDetail, { subjectId: 999 });
+    expect(missing.error).toMatchObject({ status: 404 });
+
+    const exams = await run(store, cbtApi.endpoints.getExams).unwrap();
+    expect(exams.web_path).toBe("/siswa/jadwal-ujian");
+    const statuses = new Set(exams.exams.map((e) => e.status));
+    expect(statuses.has("upcoming")).toBe(true);
+    expect(statuses.has("finished")).toBe(true);
+
+    const cash = await run(store, financeApi.endpoints.getClassCash).unwrap();
+    expect(cash.summary.balance).toBe(cash.summary.total_income - cash.summary.total_expense);
+    expect(cash.contribution.paid_count).toBe(2);
+    await store.dispatch(signOut());
+
+    // Orang tua tidak punya menu LMS/CBT siswa.
+    const parentStore = await setupStore();
+    await parentStore.dispatch(signIn({ username: "ortu", password: "ortu123" }));
+    const denied = await run(parentStore, cbtApi.endpoints.getExams);
+    expect(denied.error).toMatchObject({ status: 403 });
+    await parentStore.dispatch(signOut());
   });
 
   it("orang tua: tagihan, bayar dengan bukti transfer, tabungan", async () => {

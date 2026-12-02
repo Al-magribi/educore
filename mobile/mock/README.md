@@ -35,9 +35,10 @@ Data absensi dibuat deterministik per siswa dan tanggal (Sabtu/Minggu = libur). 
 - `POST /api/mobile/devices`, `DELETE /api/mobile/devices/:token`
 - `GET /api/mobile/notifications?cursor=&limit=`, `POST /api/mobile/notifications/read`
 - `GET /api/lms/mobile/home`, `GET /api/lms/mobile/attendance?student_id=&month=YYYY-MM`
-- `GET /api/lms/mobile/academic-report?student_id=&month=1..12`, `GET /api/lms/mobile/points?student_id=` (orang tua; menu tab Menu)
-- `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` (JSON atau multipart dengan `proof_file`), `GET /api/finance/mobile/savings?student_id=`
-- `GET /api/tahfiz/mobile/report?student_id=` (orang tua)
+- `GET /api/lms/mobile/academic-report?student_id=&month=1..12`, `GET /api/lms/mobile/points?student_id=` (orang tua; siswa mendapat datanya sendiri)
+- `GET /api/finance/mobile/bills?student_id=`, `POST /api/finance/mobile/payments` (JSON atau multipart dengan `proof_file`; orang tua), `GET /api/finance/mobile/savings?student_id=` (orang tua & siswa)
+- `GET /api/tahfiz/mobile/report?student_id=` (orang tua & siswa)
+- Khusus siswa: `GET /api/lms/mobile/schedule`, `GET /api/lms/mobile/subjects`, `GET /api/lms/mobile/subjects/:id` (mapel IPA sengaja tanpa materi), `GET /api/cbt/mobile/exams` (ada ujian berlangsung, mendatang, dan selesai relatif ke jam sekarang), `GET /api/finance/mobile/class-cash`
 - `GET`/`PUT /api/database/mobile/student?student_id=` (orang tua; PUT hanya mengubah field yang dikirim)
 - `GET`/`POST /api/database/mobile/documents?student_id=`, `DELETE /api/database/mobile/documents/:id`, `GET /api/database/mobile/documents/:id/file` (orang tua; berkas disimpan di memori, anak 102 sudah punya contoh Kartu Keluarga)
 
@@ -62,4 +63,5 @@ Mock belum mengirim push sungguhan ke HP. Push diuji ke server staging setelah `
 | `MOCK_MIN_APP_VERSION=9.0.0` | "Perbarui aplikasi EduCore untuk melanjutkan" |
 | `MOCK_NOT_EDUCORE=1` | "Domain ini bukan server EduCore" |
 | `MOCK_PAYMENT_MODE` | Cara bayar sekolah: `bank_transfer` (default), `midtrans`, `unavailable` |
-| `MOCK_FEATURES=` | Daftar `mobile.features` (koma). Default `attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report,student_profile,student_documents`. Kosong = sembunyikan fitur (tab Menu ikut hilang) |
+| `MOCK_PRODUCT` | Produk yang ditiru: `cbt-db-lms-finance-tahfiz` (default), `cbt-db-lms-finance` (tanpa tahfiz), `cbt-db-lms-tahfiz` (tanpa keuangan). Menentukan `domains` dan `mobile.features` |
+| `MOCK_FEATURES=` | Menimpa daftar `mobile.features` (koma). Fitur siswa berawalan `student:` (RANCANGAN.md §4.6), mis. `student:cbt_exams`. Kosong = sembunyikan fitur (siswa dan orang tua hanya melihat Absensi) |

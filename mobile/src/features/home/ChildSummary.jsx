@@ -1,21 +1,23 @@
-// Ringkasan Beranda orang tua untuk anak terpilih: kehadiran bulan ini lalu
-// kartu kecil per menu (tagihan, tabungan, hafalan, poin). Kartu hanya tampil
-// bila server sekolah mengumumkan fiturnya (appInfo.mobile.features), dan
+// Ringkasan Beranda untuk siswa yang ditampilkan (orang tua: anak terpilih;
+// siswa: dirinya sendiri): kehadiran bulan ini lalu kartu kecil per menu.
+// Orang tua: tagihan, tabungan, hafalan, poin. Siswa: tabungan, uang kas,
+// hafalan, poin. Kartu hanya tampil bila server sekolah mengumumkan fiturnya
+// untuk role itu (src/features/school/features.js), dan
 // setiap kartu membuka layar menunya (withAnchor: daftar menu ada di bawahnya
 // agar tombol kembali berfungsi).
 import { router } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
-import { useSelector } from "react-redux";
 
 import { colors, radius, spacing } from "../../theme/tokens";
 import { AppText, AttendanceSummary, Card, Skeleton, SkeletonBlock } from "../../ui";
-import { Award, BookOpen, ChevronRight, PiggyBank, Wallet } from "../../ui/icons";
+import { Award, BookOpen, ChevronRight, Coins, PiggyBank, Wallet } from "../../ui/icons";
 import { currentMonthJakarta } from "../../utils/datetime";
 import { useGetAttendanceQuery } from "../attendance/api";
-import { useGetBillsQuery, useGetSavingsQuery } from "../finance/api";
+import { useGetBillsQuery, useGetClassCashQuery, useGetSavingsQuery } from "../finance/api";
 import { useGetStudentPointsQuery } from "../points/api";
 import { useGetTahfizReportQuery } from "../tahfiz/api";
-import { billsTile, pointsTile, savingsTile, tahfizTile } from "./homeSummary";
+import { useHasFeature } from "../school/features";
+import { billsTile, classCashTile, pointsTile, savingsTile, tahfizTile } from "./homeSummary";
 
 const TONE_COLOR = {
   success: colors.successText,
@@ -71,10 +73,14 @@ function SummaryTile({ icon: Icon, label, href, query, format }) {
   );
 }
 
-/** @param {{ studentId: number }} props */
-export default function ChildSummary({ studentId }) {
-  const features = useSelector((state) => state.school.features);
-  const has = (feature) => features.includes(feature);
+/** @param {{ studentId: number, isStudent?: boolean }} props */
+export default function ChildSummary({ studentId, isStudent = false }) {
+  const hasFeature = useHasFeature();
+  // Tagihan hanya untuk orang tua; uang kas hanya untuk siswa (setara web).
+  const has = (feature) =>
+    hasFeature(feature) &&
+    !(isStudent && feature === "finance_bills") &&
+    !(!isStudent && feature === "finance_class_cash");
   const month = currentMonthJakarta();
   const arg = { studentId };
   const skipIf = (feature) => ({ skip: !studentId || (feature ? !has(feature) : false) });
@@ -82,6 +88,7 @@ export default function ChildSummary({ studentId }) {
   const attendance = useGetAttendanceQuery({ studentId, month }, skipIf(null));
   const bills = useGetBillsQuery(arg, skipIf("finance_bills"));
   const savings = useGetSavingsQuery(arg, skipIf("finance_savings"));
+  const classCash = useGetClassCashQuery(undefined, skipIf("finance_class_cash"));
   const tahfiz = useGetTahfizReportQuery(arg, skipIf("tahfiz_report"));
   const points = useGetStudentPointsQuery(arg, skipIf("student_points"));
 
@@ -101,6 +108,14 @@ export default function ChildSummary({ studentId }) {
       href: "/menu/savings",
       query: savings,
       format: savingsTile,
+    },
+    has("finance_class_cash") && {
+      key: "class-cash",
+      icon: Coins,
+      label: "Kas kelas",
+      href: "/menu/class-cash",
+      query: classCash,
+      format: classCashTile,
     },
     has("tahfiz_report") && {
       key: "tahfiz",

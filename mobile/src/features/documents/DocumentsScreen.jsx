@@ -246,7 +246,7 @@ export default function DocumentsScreen() {
     body = <Skeleton lines={6} />;
   } else if (home.error && !home.data) {
     body = <ErrorState error={home.error} onRetry={home.refetch} retrying={home.isFetching} />;
-  } else if (students.length === 0) {
+  } else if (isParent && students.length === 0) {
     body = (
       <EmptyState
         title="Belum ada anak di tahun ajaran ini"

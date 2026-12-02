@@ -46,7 +46,18 @@ export const financeApi = api.injectEndpoints({
       }),
       providesTags: (_result, _error, { studentId }) => [{ type: "Savings", id: studentId }],
     }),
+
+    /** Uang kas kelas siswa: saldo kelas, iuran siswa, dan mutasi. Khusus siswa. */
+    getClassCash: build.query({
+      query: () => "/api/finance/mobile/class-cash",
+      providesTags: ["ClassCash"],
+    }),
   }),
 });
 
-export const { useGetBillsQuery, useCreatePaymentMutation, useGetSavingsQuery } = financeApi;
+export const {
+  useGetBillsQuery,
+  useCreatePaymentMutation,
+  useGetSavingsQuery,
+  useGetClassCashQuery,
+} = financeApi;

@@ -1,0 +1,81 @@
+// Ujian (CBT) siswa: jadwal ujian, status pengerjaan, dan nilai, setara menu
+// CBT → Jadwal Ujian di website. Ujian dikerjakan di website sekolah.
+import { useState } from "react";
+import { StyleSheet, View } from "react-native";
+
+import { spacing } from "../../theme/tokens";
+import {
+  EmptyState,
+  ErrorState,
+  InlineAlert,
+  Screen,
+  SegmentedSwitch,
+  Skeleton,
+} from "../../ui";
+import { useGetExamsQuery } from "./api";
+import ExamCard, { useOpenExamWebsite } from "./ExamCard";
+import { groupExams } from "./examFormat";
+
+const TABS = [
+  { key: "active", label: "Aktif", empty: "Tidak ada ujian yang sedang berlangsung." },
+  { key: "upcoming", label: "Mendatang", empty: "Belum ada ujian terjadwal." },
+  { key: "finished", label: "Selesai", empty: "Belum ada ujian yang selesai." },
+];
+
+export default function ExamsScreen() {
+  const { data, error, isLoading, isFetching, refetch } = useGetExamsQuery();
+  const groups = groupExams(data?.exams);
+  // Tab awal: berlangsung bila ada, lalu akan datang.
+  const initial = groups.active.length ? "active" : groups.upcoming.length ? "upcoming" : "finished";
+  const [picked, setPicked] = useState(null);
+  const tab = TABS.find((t) => t.key === (picked ?? initial));
+  const openWebsite = useOpenExamWebsite(data?.web_path);
+
+  let body;
+  if (isLoading) {
+    body = <Skeleton lines={6} />;
+  } else if (error && !data) {
+    body = <ErrorState error={error} onRetry={refetch} retrying={isFetching} />;
+  } else if (data?.notice) {
+    body = <InlineAlert tone="info" message={data.notice} />;
+  } else {
+    const list = groups[tab.key];
+    body = (
+      <>
+        <SegmentedSwitch
+          options={TABS.map((t) => ({
+            key: t.key,
+            label: groups[t.key].length ? `${t.label} (${groups[t.key].length})` : t.label,
+          }))}
+          value={tab.key}
+          onChange={setPicked}
+        />
+        {tab.key === "active" && list.length > 0 ? (
+          <InlineAlert
+            tone="info"
+            message="Ujian dikerjakan di website sekolah. Siapkan token dari pengawas, lalu masuk dengan akun yang sama."
+          />
+        ) : null}
+        {list.length === 0 ? (
+          <EmptyState title={tab.empty} message="Tarik ke bawah untuk memperbarui." />
+        ) : (
+          <View style={styles.list}>
+            {list.map((exam) => (
+              <ExamCard key={exam.id} exam={exam} onOpenWebsite={openWebsite} />
+            ))}
+          </View>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <Screen edges={["left", "right"]} onRefresh={refetch} refreshing={isFetching && Boolean(data)}>
+      {body}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  list: { gap: spacing.md },
+});

@@ -1,4 +1,4 @@
-// Tab "Menu": Absensi, Laporan Akademik, Poin, dst.
+// Tab "Menu": daftar menu per grup (Pembelajaran, Keuangan, Tahfiz, Data Siswa).
 import { router } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useSelector } from "react-redux";
@@ -7,6 +7,7 @@ import { colors, radius, spacing, touchTarget } from "../../theme/tokens";
 import { AppText, Card, EmptyState, Screen, ScreenHeader } from "../../ui";
 import { ChevronRight } from "../../ui/icons";
 import CurrentSchoolLogo from "../school/CurrentSchoolLogo";
+import { groupMenuItems } from "./menuItems";
 import { useMenuItems } from "./useMenuItems";
 
 function MenuRow({ item }) {
@@ -52,20 +53,29 @@ export default function MenuScreen() {
           message="Sekolah ini belum mengaktifkan fitur lain untuk aplikasi."
         />
       ) : (
-        <Card padded={false}>
-          {items.map((item, index) => (
-            <View key={item.key}>
-              {index > 0 ? <View style={styles.divider} /> : null}
-              <MenuRow item={item} />
-            </View>
-          ))}
-        </Card>
+        groupMenuItems(items).map((group) => (
+          <View key={group.key} style={styles.group}>
+            <AppText variant="label" tone="muted" accessibilityRole="header" style={styles.groupTitle}>
+              {group.title}
+            </AppText>
+            <Card padded={false}>
+              {group.items.map((item, index) => (
+                <View key={item.key}>
+                  {index > 0 ? <View style={styles.divider} /> : null}
+                  <MenuRow item={item} />
+                </View>
+              ))}
+            </Card>
+          </View>
+        ))
       )}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
+  group: { gap: spacing.sm },
+  groupTitle: { textTransform: "uppercase", letterSpacing: 0.5, paddingHorizontal: spacing.xs },
   row: {
     flexDirection: "row",
     alignItems: "center",

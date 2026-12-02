@@ -52,6 +52,10 @@ export const api = createApi({
     "Tahfiz",
     "StudentProfile",
     "StudentDocuments",
+    "Schedule",
+    "Subjects",
+    "Exams",
+    "ClassCash",
   ],
   // Aplikasi selalu online: data diambil ulang saat kembali ke foreground
   // atau saat koneksi pulih (lihat setupAppListeners di store.js).

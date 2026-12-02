@@ -20,16 +20,49 @@ const path = require("node:path");
 const env = process.env;
 const PORT = Number(env.PORT || 4000);
 const DELAY_MS = Number(env.MOCK_DELAY_MS ?? 300);
+// Fitur mobile per domain, seperti yang diumumkan server/router/<domain>/mobile/features.js.
+// Kunci "student:<fitur>" = fitur yang juga dibuka untuk siswa (RANCANGAN.md §4.6).
+const DOMAIN_FEATURES = {
+  lms: [
+    "attendance_push",
+    "academic_report",
+    "student_points",
+    "student:academic_report",
+    "student:student_points",
+    "student:lms_schedule",
+    "student:lms_subjects",
+  ],
+  cbt: ["student:cbt_exams"],
+  finance: [
+    "finance_bills",
+    "finance_savings",
+    "student:finance_savings",
+    "student:finance_class_cash",
+  ],
+  tahfiz: ["tahfiz_report", "student:tahfiz_report"],
+  database: ["student_profile", "student_documents"],
+};
+
+// MOCK_PRODUCT meniru produk yang di-compose dari release/* (mis. tanpa finance).
+const PRODUCT_DOMAINS = {
+  "cbt-db-lms-finance-tahfiz": ["cbt", "database", "lms", "finance", "tahfiz"],
+  "cbt-db-lms-finance": ["cbt", "database", "lms", "finance"],
+  "cbt-db-lms-tahfiz": ["cbt", "database", "lms", "tahfiz"],
+};
+const DEFAULT_PRODUCT = "cbt-db-lms-finance-tahfiz";
+const productDomains = (product) => PRODUCT_DOMAINS[product] ?? PRODUCT_DOMAINS[DEFAULT_PRODUCT];
+function productFeatures(product) {
+  return productDomains(product).flatMap((domain) => DOMAIN_FEATURES[domain] ?? []);
+}
+
 const CONFIG = {
+  product: PRODUCT_DOMAINS[env.MOCK_PRODUCT] ? env.MOCK_PRODUCT : DEFAULT_PRODUCT,
   notEducore: env.MOCK_NOT_EDUCORE === "1",
   mobileEnabled: env.MOCK_MOBILE_ENABLED !== "false",
   minAppVersion: env.MOCK_MIN_APP_VERSION || "1.0.0",
   // bank_transfer (default) · midtrans · unavailable
   paymentMode: env.MOCK_PAYMENT_MODE || "bank_transfer",
-  features: (
-    env.MOCK_FEATURES ??
-    "attendance_push,academic_report,student_points,finance_bills,finance_savings,tahfiz_report,student_profile,student_documents"
-  )
+  features: (env.MOCK_FEATURES ?? productFeatures(env.MOCK_PRODUCT).join(","))
     .split(",")
     .map((f) => f.trim())
     .filter(Boolean),
@@ -399,7 +432,7 @@ route("GET", "/api/mobile/app-info", () => {
       app: "educore",
       api_version: 1,
       school: SCHOOL,
-      domains: ["cbt", "database", "lms", "finance"],
+      domains: productDomains(CONFIG.product),
       mobile: {
         enabled: CONFIG.mobileEnabled,
         min_app_version: CONFIG.minAppVersion,
@@ -594,8 +627,18 @@ const MOCK_SUBJECTS = [
   "PJOK",
 ];
 
-/** Anak milik orang tua dari ?student_id=, atau respons error. */
-function requireChild(auth, query) {
+/**
+ * Siswa yang datanya diminta: orang tua → anak dari ?student_id= (harus miliknya);
+ * siswa → dirinya sendiri (student_id diabaikan), hanya bila server mengumumkan
+ * "student:<feature>". Tanpa itu siswa ditolak seperti server lama.
+ */
+function requireChild(auth, query, feature) {
+  if (auth.user.role === "student") {
+    if (feature && !CONFIG.features.includes(`student:${feature}`)) {
+      return { error: { status: 403, body: { message: "Akses dilarang. Membutuhkan hak akses: parent" } } };
+    }
+    return { student: auth.user };
+  }
   const requested = Number(query.get("student_id"));
   if (!requested) return { error: { status: 400, body: { message: "student_id wajib diisi." } } };
   if (!activeChildren(auth.user).includes(requested)) {
@@ -667,7 +710,7 @@ function mockSubjectReport(studentId, index, month) {
 }
 
 route("GET", "/api/lms/mobile/academic-report", ({ req, query }) => {
-  const auth = authorize(req, ["parent"]);
+  const auth = authorize(req, ["parent", "student"]);
   if (!auth.user) return auth;
 
   const now = jakartaNow();
@@ -683,7 +726,7 @@ route("GET", "/api/lms/mobile/academic-report", ({ req, query }) => {
     }
   }
 
-  const { student, error } = requireChild(auth, query);
+  const { student, error } = requireChild(auth, query, "academic_report");
   if (error) return error;
 
   const thisYear = Number(now.date.slice(0, 4));
@@ -716,9 +759,9 @@ route("GET", "/api/lms/mobile/academic-report", ({ req, query }) => {
 });
 
 route("GET", "/api/lms/mobile/points", ({ req, query }) => {
-  const auth = authorize(req, ["parent"]);
+  const auth = authorize(req, ["parent", "student"]);
   if (!auth.user) return auth;
-  const { student, error } = requireChild(auth, query);
+  const { student, error } = requireChild(auth, query, "student_points");
   if (error) return error;
 
   const today = jakartaNow().date;
@@ -935,9 +978,9 @@ route("POST", "/api/finance/mobile/payments", ({ req, body }) => {
 });
 
 route("GET", "/api/finance/mobile/savings", ({ req, query }) => {
-  const auth = authorize(req, ["parent"]);
+  const auth = authorize(req, ["parent", "student"]);
   if (!auth.user) return auth;
-  const { student, error } = requireChild(auth, query);
+  const { student, error } = requireChild(auth, query, "finance_savings");
   if (error) return error;
 
   const today = jakartaNow().date;
@@ -974,9 +1017,9 @@ route("GET", "/api/finance/mobile/savings", ({ req, query }) => {
 // ----- Laporan Tahfiz (orang tua) -----------------------------------------
 
 route("GET", "/api/tahfiz/mobile/report", ({ req, query }) => {
-  const auth = authorize(req, ["parent"]);
+  const auth = authorize(req, ["parent", "student"]);
   if (!auth.user) return auth;
-  const { student, error } = requireChild(auth, query);
+  const { student, error } = requireChild(auth, query, "tahfiz_report");
   if (error) return error;
 
   const today = jakartaNow().date;
@@ -1032,6 +1075,199 @@ route("GET", "/api/tahfiz/mobile/report", ({ req, query }) => {
       },
       targets,
       records,
+    },
+  };
+});
+
+// ----- Menu siswa: LMS, CBT, uang kas (RANCANGAN.md §4.6) ----------------
+
+/** Siswa yang login, bila server mengumumkan "student:<feature>". */
+function requireStudentFeature(req, feature) {
+  const auth = authorize(req, ["student"]);
+  if (!auth.user) return { error: auth };
+  if (!CONFIG.features.includes(`student:${feature}`)) {
+    return { error: { status: 404, body: { message: "Endpoint tidak ditemukan." } } };
+  }
+  return { student: auth.user };
+}
+
+const TEACHERS = ["Pak Budi", "Bu Rahma", "Mr. Andi", "Bu Lina", "Pak Joko", "Ust. Hasan", "Pak Rudi"];
+const SUBJECT_CODES = ["MTK", "BIN", "BIG", "IPA", "IPS", "PAI", "PJOK"];
+const subjectAt = (index) => ({
+  id: index + 1,
+  name: MOCK_SUBJECTS[index],
+  code: SUBJECT_CODES[index] ?? null,
+  teacher_name: TEACHERS[index] ?? null,
+});
+
+const SLOTS = [
+  ["07:00", "07:45"],
+  ["07:45", "08:30"],
+  ["08:30", "09:15"],
+  ["09:30", "10:15"],
+  ["10:15", "11:00"],
+  ["11:00", "11:45"],
+];
+const DAY_NAMES = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+
+route("GET", "/api/lms/mobile/schedule", ({ req }) => {
+  const { student, error } = requireStudentFeature(req, "lms_schedule");
+  if (error) return error;
+  const today = dayOfWeek(jakartaNow().date); // 0 = Minggu
+  const days = [1, 2, 3, 4, 5].map((day) => ({
+    day,
+    day_name: DAY_NAMES[day],
+    entries: SLOTS.slice(0, day === 5 ? 4 : 6).map(([start, end], slot) => {
+      const subject = subjectAt((day * 2 + slot) % MOCK_SUBJECTS.length);
+      return {
+        id: day * 10 + slot,
+        start_time: `${start}:00`,
+        end_time: `${end}:00`,
+        subject_id: subject.id,
+        subject_name: subject.name,
+        teacher_name: subject.teacher_name,
+      };
+    }),
+  }));
+  return {
+    status: 200,
+    body: {
+      class_name: student.class_name,
+      periode_name: "2026/2027",
+      today: today === 0 ? 7 : today,
+      days,
+    },
+  };
+});
+
+// Mapel ke-4 (IPA) sengaja tanpa materi untuk menguji tampilan kosong.
+const contentCount = (index) => (index === 3 ? 0 : 2 + (index % 3));
+
+route("GET", "/api/lms/mobile/subjects", ({ req }) => {
+  const { student, error } = requireStudentFeature(req, "lms_subjects");
+  if (error) return error;
+  return {
+    status: 200,
+    body: {
+      class_name: student.class_name,
+      periode_name: "2026/2027",
+      subjects: MOCK_SUBJECTS.map((_, index) => ({
+        ...subjectAt(index),
+        chapter_count: index === 3 ? 0 : 2,
+        content_count: contentCount(index),
+      })),
+    },
+  };
+});
+
+route("GET", "/api/lms/mobile/subjects/:id", ({ req, params }) => {
+  const { error } = requireStudentFeature(req, "lms_subjects");
+  if (error) return error;
+  const index = Number(params.id) - 1;
+  if (!MOCK_SUBJECTS[index]) {
+    return { status: 404, body: { message: "Mata pelajaran tidak ditemukan di kelasmu." } };
+  }
+  const subject = subjectAt(index);
+  const total = contentCount(index);
+  const contentsOf = (chapter, count) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: subject.id * 100 + chapter * 10 + i,
+      title: `Materi ${chapter + 1}.${i + 1}`,
+      body:
+        i === 0
+          ? `<p>Pada materi ini kita membahas <b>${subject.name}</b> secara bertahap.</p>` +
+            "<ul><li>Baca ringkasan</li><li>Tonton video</li><li>Kerjakan latihan</li></ul>" +
+            "<p>Catatan&nbsp;guru: kerjakan latihan di buku tulis lalu kumpulkan hari Senin. " +
+            "Bila ada yang belum jelas, tanyakan di kelas atau lewat wali kelas.</p>"
+          : "<p>Latihan soal singkat.</p>",
+      video_urls: i === 0 ? ["https://www.youtube.com/watch?v=aqz-KE-bpKQ"] : [],
+      attachments: i === 0 ? [{ name: `Ringkasan ${subject.name}.png`, url: SCHOOL.logo_url }] : [],
+    }));
+  const chapters =
+    total === 0
+      ? []
+      : [
+          {
+            id: subject.id * 10,
+            title: `Pengenalan ${subject.name}`,
+            description: "<p>Tujuan: memahami konsep dasar.</p>",
+            contents: contentsOf(0, Math.ceil(total / 2)),
+          },
+          {
+            id: subject.id * 10 + 1,
+            title: "Latihan dan pendalaman",
+            description: null,
+            contents: contentsOf(1, Math.floor(total / 2)),
+          },
+        ];
+  return { status: 200, body: { subject, chapters } };
+});
+
+route("GET", "/api/cbt/mobile/exams", ({ req }) => {
+  const { student, error } = requireStudentFeature(req, "cbt_exams");
+  if (error) return error;
+  const now = jakartaNow();
+  const clamp = (minutes) => Math.max(0, Math.min(minutes, 23 * 60 + 59));
+  const at = (dayDelta, minutes) => toIso(addDays(now.date, dayDelta), clamp(minutes));
+  const exams = [
+    { name: "Penilaian Harian Bab 2", subject: 0, start: at(0, now.minutes - 30), end: at(0, now.minutes + 60), attempt: "not_started", score: null, duration: 60 },
+    { name: "Kuis Kosakata", subject: 2, start: at(0, now.minutes - 10), end: at(0, now.minutes + 50), attempt: "in_progress", score: null, duration: 30 },
+    { name: "Ulangan Tengah Semester", subject: 3, start: at(1, 7 * 60 + 30), end: at(1, 9 * 60), attempt: "not_started", score: null, duration: 90 },
+    { name: "Penilaian Harian Bab 3", subject: 1, start: at(3, 9 * 60 + 30), end: at(3, 10 * 60 + 30), attempt: "not_started", score: null, duration: 60 },
+    { name: "Kuis Ekosistem", subject: 3, start: at(-2, 8 * 60), end: at(-2, 9 * 60), attempt: "submitted", score: student.id === 101 ? 87.5 : 72, duration: 45 },
+    // Nilai disembunyikan guru → score null.
+    { name: "Penilaian Harian Bab 1", subject: 0, start: at(-7, 8 * 60), end: at(-7, 9 * 60), attempt: "submitted", score: null, duration: 60 },
+    { name: "Kuis Fiqih", subject: 5, start: at(-5, 10 * 60), end: at(-5, 11 * 60), attempt: "not_started", score: null, duration: 30 },
+  ].map((exam, index) => {
+    const subject = subjectAt(exam.subject);
+    const nowIso = toIso(now.date, now.minutes);
+    const status = nowIso < exam.start ? "upcoming" : nowIso >= exam.end ? "finished" : "active";
+    return {
+      id: student.id * 100 + index,
+      name: exam.name,
+      subject_name: subject.name,
+      teacher_name: subject.teacher_name,
+      bank_type: exam.name.startsWith("Kuis") ? "Kuis" : "Ujian",
+      duration_minutes: exam.duration,
+      start_at: exam.start,
+      end_at: exam.end,
+      status,
+      attempt_status: exam.attempt,
+      score: exam.score,
+    };
+  });
+  return { status: 200, body: { web_path: "/siswa/jadwal-ujian", exams } };
+});
+
+route("GET", "/api/finance/mobile/class-cash", ({ req }) => {
+  const { student, error } = requireStudentFeature(req, "finance_class_cash");
+  if (error) return error;
+  const today = jakartaNow().date;
+  const transactions = [
+    { type: "income", amount: 5000, description: "Iuran mingguan", student_name: student.full_name },
+    { type: "income", amount: 5000, description: "Iuran mingguan", student_name: "Bayu Saputra" },
+    { type: "expense", amount: 25000, description: "Beli spidol dan penghapus", student_name: null },
+    { type: "income", amount: 5000, description: "Iuran mingguan", student_name: student.full_name },
+    { type: "income", amount: 30000, description: "Iuran satu bulan", student_name: "Nadia Putri" },
+  ].map((tx, index) => ({ id: student.id * 100 + index, ...tx, date: addDays(today, -(index * 4 + 1)) }));
+  const total = (type) => transactions.filter((t) => t.type === type).reduce((sum, t) => sum + t.amount, 0);
+  const mine = transactions.filter((t) => t.type === "income" && t.student_name === student.full_name);
+  return {
+    status: 200,
+    body: {
+      class_name: student.class_name,
+      periode_name: "2026/2027",
+      summary: {
+        balance: total("income") - total("expense"),
+        total_income: total("income"),
+        total_expense: total("expense"),
+      },
+      contribution: {
+        paid_total: mine.reduce((sum, t) => sum + t.amount, 0),
+        paid_count: mine.length,
+        last_paid_at: mine[0]?.date ?? null,
+      },
+      transactions,
     },
   };
 });

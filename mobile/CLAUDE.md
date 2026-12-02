@@ -53,6 +53,7 @@ Semua layanan memakai paket gratis ([docs/RANCANGAN.md §9.5](docs/RANCANGAN.md#
 - Semua request lewat `baseQuery` di `src/api/`: `https://<domain>` + `Authorization: Bearer <token>` + `X-Client: educore-mobile` + `X-App-Version`. Jangan memanggil `fetch` langsung di layar.
 - Aplikasi **hanya** boleh memanggil `/api/mobile/*`, `/api/auth/*`, dan `/api/<domain>/mobile/*`. Jangan memakai endpoint halaman web (`/api/lms/parent/dashboard`, dsb.), karena bentuknya ikut berubah bersama UI web.
 - Sebelum menampilkan fitur, cek `appInfo.mobile.features`. Server sekolah bisa lebih lama dari aplikasi, jadi fitur yang tidak ada di daftar disembunyikan, bukan error.
+- Fitur untuk siswa diumumkan dengan awalan `student:` (mis. `student:finance_savings`); tanpa awalan = orang tua. Cek lewat `useHasFeature()`/`hasFeature()` di `src/features/school/features.js`, jangan `features.includes(...)` langsung ([docs/RANCANGAN.md §4.6](docs/RANCANGAN.md#46-menu-siswa-setara-menu-website-siswa)).
 - Sesi login berlaku **90 hari** dan bisa dicabut server (logout, ganti kata sandi, akun nonaktif). Aplikasi tidak menghitung masa berlaku sendiri; cukup menangani 401.
 - `401` → hapus token, kembali ke Login dengan pesan "Sesi berakhir, silakan masuk lagi." `403` → tampilkan pesan dari server. Pesan error dari `error.data.message` bila ada.
 - Hanya role `student` dan `parent`. Role lain di-logout setelah login, dengan pesan yang mengarahkan ke website.
