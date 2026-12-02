@@ -18,6 +18,7 @@ import {
 } from "../../services/push/index.js";
 import { isExpoPushToken } from "../../services/push/expo.js";
 import { requireMobileUser } from "./sessions.js";
+import { createWebSessionCode, openWebSession } from "./webSession.js";
 
 const router = Router();
 
@@ -89,11 +90,18 @@ router.get(
   }),
 );
 
+// GET /api/mobile/web-session/:code?next=/path (publik; kodenya yang jadi bukti).
+// Memasang cookie login untuk WebView aplikasi lalu redirect (§4.7).
+router.get("/web-session/:code", openWebSession(pool));
+
 // ---------------------------------------------------------------------------
 // Endpoint berikut hanya untuk sesi aplikasi siswa / orang tua.
 // ---------------------------------------------------------------------------
 
 router.use(requireMobileUser(pool));
+
+// POST /api/mobile/web-session → { code, expires_in }
+router.post("/web-session", createWebSessionCode);
 
 // POST /api/mobile/devices  { expo_push_token, platform, app_version, device_name }
 router.post(
