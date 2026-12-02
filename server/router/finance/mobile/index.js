@@ -1,5 +1,5 @@
-// /api/finance/mobile/* untuk aplikasi Android orang tua (milik feature/finance).
-// Kontrak: mobile/docs/RANCANGAN.md §4.5 tahap 2. Perhitungan memakai fungsi yang
+// /api/finance/mobile/* untuk aplikasi Android siswa & orang tua (milik feature/finance).
+// Kontrak: mobile/docs/RANCANGAN.md §4.5 tahap 2 (orang tua) dan §4.6 (siswa). Perhitungan memakai fungsi yang
 // sama dengan halaman web orang tua; di sini hanya bentuk datanya yang disusun
 // ulang. Wajib kompatibel ke belakang: field hanya boleh ditambah.
 import { Router } from "express";
@@ -18,6 +18,12 @@ import {
   submitParentPayment,
 } from "../RouterParentTransaction.js";
 import { loadStudentSavings } from "../RouterSaving.js";
+import {
+  ensureContributionFinanceTables,
+  getClassStudents,
+  getContributionTransactions,
+  getStudentContributionAccessContext,
+} from "../RouterContribution.js";
 
 const router = Router();
 
@@ -43,6 +49,26 @@ const findOwnChild = async (db, parentUserId, rawStudentId) => {
   const children = await getLinkedParentStudents(db, parentUserId);
   const child = children.find((item) => Number(item.student_id) === studentId);
   return child ? { child } : { forbidden: true };
+};
+
+/** Siswa yang login sebagai "anak" dengan bentuk yang sama dengan getLinkedParentStudents. */
+const findSelf = async (db, user) => {
+  const result = await db.query(
+    `SELECT s.user_id AS student_id,
+            u.full_name AS student_name,
+            s.nis,
+            c.name AS current_class_name,
+            s.homebase_id
+       FROM u_students s
+       JOIN u_users u ON u.id = s.user_id
+       LEFT JOIN a_class c ON c.id = s.current_class_id
+      WHERE s.user_id = $1
+      LIMIT 1`,
+    [user.id],
+  );
+  const child = result.rows[0];
+  if (!child) return { forbidden: true };
+  return { child: { ...child, homebase_id: child.homebase_id || user.homebase_id } };
 };
 
 const sendChildError = (res, lookup) => {
@@ -199,12 +225,15 @@ router.post(
   }),
 );
 
-// GET /api/finance/mobile/savings?student_id=
+// GET /api/finance/mobile/savings?student_id= (siswa: tanpa student_id, datanya sendiri)
 router.get(
   "/savings",
-  authorize("parent"),
+  authorize("student", "parent"),
   withQuery(async (req, res, db) => {
-    const lookup = await findOwnChild(db, req.user.id, req.query.student_id);
+    const lookup =
+      req.user.role === "student"
+        ? await findSelf(db, req.user)
+        : await findOwnChild(db, req.user.id, req.query.student_id);
     if (!lookup.child) return sendChildError(res, lookup);
     const { child } = lookup;
 
@@ -261,6 +290,60 @@ router.get(
         description: item.description || null,
         processed_by: item.processed_by_name || null,
         created_at: item.created_at,
+      })),
+    });
+  }),
+);
+
+// GET /api/finance/mobile/class-cash — uang kas kelas siswa (§4.6), setara
+// halaman web Keuangan → Laporan Uang Kas siswa.
+router.get(
+  "/class-cash",
+  authorize("student"),
+  withQuery(async (req, res, db) => {
+    await ensureContributionFinanceTables(db);
+    const context = await getStudentContributionAccessContext(db, req.user);
+    if (context.error) {
+      return res.json({
+        class_name: null,
+        periode_name: null,
+        summary: { balance: 0, total_income: 0, total_expense: 0 },
+        contribution: { paid_total: 0, paid_count: 0, last_paid_at: null },
+        transactions: [],
+        notice: context.error,
+      });
+    }
+
+    const [students, transactions] = await Promise.all([
+      getClassStudents(db, context),
+      getContributionTransactions(db, context),
+    ]);
+    const own = students.find((item) => Number(item.student_id) === Number(context.ownStudentId));
+    const total = (type) =>
+      transactions
+        .filter((item) => item.transaction_type === type)
+        .reduce((sum, item) => sum + item.amount, 0);
+
+    return res.json({
+      class_name: context.homeroomClass.name,
+      periode_name: context.activePeriode.name || null,
+      summary: {
+        balance: total("income") - total("expense"),
+        total_income: total("income"),
+        total_expense: total("expense"),
+      },
+      contribution: {
+        paid_total: own?.total_paid || 0,
+        paid_count: own?.payment_count || 0,
+        last_paid_at: toDateOnly(own?.last_paid_at),
+      },
+      transactions: transactions.map((item) => ({
+        id: item.transaction_id,
+        type: item.transaction_type,
+        amount: item.amount,
+        date: toDateOnly(item.transaction_date),
+        description: item.description || null,
+        student_name: item.student_name || null,
       })),
     });
   }),

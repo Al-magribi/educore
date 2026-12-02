@@ -31,7 +31,7 @@ const buildContributionTransactionDescription = (
     ? buildStudentIncomeDescription(studentEnrollment)
     : "Pengeluaran kas kelas";
 
-const ensureContributionFinanceTables = async (db) => {
+export const ensureContributionFinanceTables = async (db) => {
   await db.query(`CREATE SCHEMA IF NOT EXISTS finance`);
 
   await db.query(`
@@ -280,7 +280,7 @@ const getOfficerStatus = async (db, accessContext, studentId) => {
   };
 };
 
-const getStudentContributionAccessContext = async (db, user) => {
+export const getStudentContributionAccessContext = async (db, user) => {
   const homebaseId = user.homebase_id;
   const activePeriode = await getActivePeriode(db, homebaseId);
 
@@ -337,7 +337,7 @@ const getStudentContributionAccessContext = async (db, user) => {
   };
 };
 
-const getClassStudents = async (db, accessContext, search = "") => {
+export const getClassStudents = async (db, accessContext, search = "") => {
   const params = [
     accessContext.homebaseId,
     accessContext.activePeriode.id,
@@ -501,7 +501,7 @@ const getClassCashBalance = async (
   return Number(result.rows[0]?.balance || 0);
 };
 
-const getContributionTransactions = async (
+export const getContributionTransactions = async (
   db,
   accessContext,
   { studentId = null, transactionType = null, search = "" } = {},
