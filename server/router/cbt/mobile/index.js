@@ -1,18 +1,25 @@
-// /api/cbt/mobile/* untuk aplikasi Android siswa (mobile/docs/RANCANGAN.md §4.6).
-// Ujian tetap dikerjakan di website (token pengawas + layar ujian khusus); di
-// aplikasi siswa melihat ujian aktif kelasnya dan riwayat ujian yang pernah
-// diikuti. Aturan kelas sama dengan GET /api/cbt/student-exams.
+// /api/cbt/mobile/* untuk aplikasi Android siswa (mobile/docs/RANCANGAN.md §4.6, §4.7).
+// Daftar ujian aktif kelas siswa + riwayat. Aturan kelas sama dengan
+// GET /api/cbt/student-exams. Server dengan fitur student:cbt_take juga
+// melayani masuk ujian dan pencatatan keluar ujian dari aplikasi; soal tetap
+// dikerjakan di halaman web (WebView), jadi aturannya sama dengan website.
 // Wajib kompatibel ke belakang: field hanya boleh ditambah.
 import { Router } from "express";
 
 import { authorize } from "../../../middleware/authorize.js";
 import { withQuery } from "../../../utils/wrapper.js";
-import { resolveStudentExamScope } from "../RouterExam.js";
+import {
+  enterStudentExam,
+  recordStudentExamAway,
+  resolveStudentExamScope,
+} from "../RouterExam.js";
 
 const router = Router();
 
 // Halaman ujian siswa di website (client: cbtMenus.jsx).
 const WEB_PATH = "/siswa/jadwal-ujian";
+// Halaman mengerjakan ujian (client: cbtRoutes.jsx), dibuka aplikasi di WebView.
+const EXAM_WEB_PATH = "/computer-based-test/start";
 const HISTORY_LIMIT = 100;
 
 /** c_exam_attendance.status → status pengerjaan di aplikasi. */
@@ -84,6 +91,7 @@ router.get(
 
     return res.json({
       web_path: WEB_PATH,
+      exam_web_path: EXAM_WEB_PATH,
       exams: result.rows.map((row) => ({
         id: row.id,
         name: row.name,
@@ -102,6 +110,33 @@ router.get(
       })),
     });
   }),
+);
+
+// POST /api/cbt/mobile/exams/:id/enter { token }
+// Sama dengan POST /api/cbt/student-exams/enter (token pengawas, status ujian).
+router.post(
+  "/exams/:id/enter",
+  authorize("student"),
+  withQuery((req, res, db) =>
+    enterStudentExam(req, res, db, {
+      exam_id: req.params.id,
+      token: req.body?.token,
+    }),
+  ),
+);
+
+// POST /api/cbt/mobile/exams/:id/violation { action: "leave" | "return" | "expire" }
+// Dikirim aplikasi saat siswa meninggalkan atau kembali ke layar ujian. Masa
+// tenggang dihitung server dari away_started_at, sama dengan pindah tab di web.
+router.post(
+  "/exams/:id/violation",
+  authorize("student"),
+  withQuery((req, res, db) =>
+    recordStudentExamAway(req, res, db, {
+      exam_id: req.params.id,
+      action: req.body?.action,
+    }),
+  ),
 );
 
 export default router;

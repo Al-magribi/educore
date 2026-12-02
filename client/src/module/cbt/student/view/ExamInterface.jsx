@@ -32,6 +32,7 @@ import QuestionContent from "../components/QuestionContent";
 import RichContentViewer from "../../components/RichContentViewer";
 import ExamActions from "../components/ExamActions";
 import { museColors, museOnColor, museRadius, museShadow } from "../../../../config/theme";
+import { isInExamApp, postToExamApp, subscribeExamApp } from "../appBridge";
 
 const { Content } = Layout;
 const { Title, Text } = Typography;
@@ -83,6 +84,20 @@ const ExamInterface = () => {
     document.title = examName;
   }, [examName]);
 
+  // Di WebView aplikasi, keluar dari halaman ujian = kabari aplikasi agar ia
+  // menutup layar ujian (bukan pindah ke daftar ujian web).
+  const inApp = useMemo(() => isInExamApp(), []);
+  const leaveExamPage = useCallback(
+    (appMessage) => {
+      if (inApp) {
+        postToExamApp(appMessage);
+        return;
+      }
+      navigate("/siswa/jadwal-ujian");
+    },
+    [inApp, navigate],
+  );
+
   useEffect(() => {
     if (!isExamError || !examError) return;
     if (examError?.status !== 403) return;
@@ -92,9 +107,9 @@ const ExamInterface = () => {
       status === "selesai" ||
       status === "pelanggaran"
     ) {
-      navigate("/siswa/jadwal-ujian");
+      leaveExamPage({ type: "exam:closed", status });
     }
-  }, [isExamError, examError, navigate]);
+  }, [isExamError, examError, leaveExamPage]);
 
   const totalMinutes = examInfo?.duration_minutes || 90;
   const sessionStartAt = examInfo?.session?.start_at;
@@ -188,7 +203,7 @@ const ExamInterface = () => {
         if (!silent) {
           message.success("Ujian berhasil diselesaikan.");
         }
-        navigate("/siswa/jadwal-ujian");
+        leaveExamPage({ type: "exam:finished" });
       } catch (error) {
         if (!silent) {
           message.error(error?.data?.message || "Gagal menyelesaikan ujian.");
@@ -199,7 +214,7 @@ const ExamInterface = () => {
         }
       }
     },
-    [examId, finishExam, navigate],
+    [examId, finishExam, leaveExamPage],
   );
 
   useEffect(() => {
@@ -244,11 +259,11 @@ const ExamInterface = () => {
         "Batas pelanggaran tercapai. Anda dikeluarkan dari ujian dan harus meminta izin pengawas.",
       );
       window.setTimeout(() => {
-        navigate("/siswa/jadwal-ujian");
+        leaveExamPage({ type: "exam:kicked" });
       }, 1400);
       return true;
     },
-    [navigate],
+    [leaveExamPage],
   );
 
   useEffect(() => {
@@ -270,10 +285,12 @@ const ExamInterface = () => {
       setAwayPhase("counting");
       setAwayRemaining(durationRef.current);
       setAwayOpen(true);
-      void sendAway("leave");
+      // Di aplikasi, "leave" sudah dikirim native.
+      if (!inApp) void sendAway("leave");
     };
 
-    const onShow = () => {
+    // appPayload: respons "return" yang dikirim aplikasi (undefined di browser).
+    const onShow = (appPayload) => {
       if (!awayActiveRef.current) return;
       returnStartedRef.current = true;
       const elapsed = leftAtRef.current
@@ -281,7 +298,10 @@ const ExamInterface = () => {
         : durationRef.current;
       const remain = Math.max(0, durationRef.current - elapsed);
       setAwayRemaining(remain);
-      void sendAway("return").then((payload) => {
+      const settled = inApp
+        ? Promise.resolve(appPayload || null)
+        : sendAway("return");
+      void settled.then((payload) => {
         awayActiveRef.current = false;
         leftAtRef.current = null;
         if (!payload) {
@@ -379,6 +399,20 @@ const ExamInterface = () => {
       });
     }, 250);
 
+    if (inApp) {
+      // Aplikasi yang mendeteksi keluar/kembali (AppState, fokus jendela,
+      // split screen); listener browser dimatikan agar tidak tercatat dua kali.
+      const unsubscribe = subscribeExamApp((appMessage) => {
+        if (appMessage?.type === "leave") onHide();
+        else if (appMessage?.type === "return") onShow(appMessage.payload);
+      });
+      postToExamApp({ type: "exam:ready" });
+      return () => {
+        window.clearInterval(timer);
+        unsubscribe();
+      };
+    }
+
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("keydown", onKeyDown, true);
@@ -389,7 +423,7 @@ const ExamInterface = () => {
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [applyViolationPayload, examId, isCountdownReady, markViolation]);
+  }, [applyViolationPayload, examId, inApp, isCountdownReady, markViolation]);
 
   const questions = useMemo(() => examData?.questions || [], [examData?.questions]);
   const totalQuestions = questions.length;
