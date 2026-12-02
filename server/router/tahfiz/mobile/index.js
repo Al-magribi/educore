@@ -1,5 +1,5 @@
-// /api/tahfiz/mobile/* untuk aplikasi Android orang tua (milik feature/tahfiz).
-// Kontrak: mobile/docs/RANCANGAN.md §4.5 tahap 3. Angka dihitung oleh
+// /api/tahfiz/mobile/* untuk aplikasi Android siswa & orang tua (milik feature/tahfiz).
+// Kontrak: mobile/docs/RANCANGAN.md §4.5 tahap 3 (orang tua) dan §4.6 (siswa). Angka dihitung oleh
 // buildPersonalReportResponse (sama dengan halaman web); di sini hanya bentuk
 // datanya yang disusun ulang. Wajib kompatibel ke belakang: field hanya boleh ditambah.
 import { Router } from "express";
@@ -40,6 +40,31 @@ const isActiveChild = async (db, parentUserId, studentId) => {
   return result.rowCount > 0;
 };
 
+/** Siswa sendiri terdaftar di kelas pada periode aktif. */
+const isActiveStudent = async (db, studentId) => {
+  const result = await db.query(
+    `SELECT 1
+       FROM public.u_students s
+       JOIN public.u_users u ON u.id = s.user_id
+       JOIN LATERAL (
+         SELECT p.id
+           FROM public.a_periode p
+          WHERE p.homebase_id = s.homebase_id
+            AND p.is_active = true
+          ORDER BY p.id DESC
+          LIMIT 1
+       ) ap ON true
+       JOIN public.u_class_enrollments ce
+         ON ce.student_id = s.user_id
+        AND ce.periode_id = ap.id
+      WHERE s.user_id = $1
+        AND u.is_active IS DISTINCT FROM false
+      LIMIT 1`,
+    [studentId],
+  );
+  return result.rowCount > 0;
+};
+
 const toJakartaDate = (value) => {
   if (!value) return null;
   const text = String(value);
@@ -76,17 +101,30 @@ const emptySummary = () => ({
   last_record_date: null,
 });
 
-// GET /api/tahfiz/mobile/report?student_id=
+const emptyReport = () => ({
+  periode_name: null,
+  summary: emptySummary(),
+  targets: [],
+  records: [],
+  notice: NO_DATA_NOTICE,
+});
+
+// GET /api/tahfiz/mobile/report?student_id= (siswa: tanpa student_id, datanya sendiri)
 router.get(
   "/report",
-  authorize("parent"),
+  authorize("student", "parent"),
   withQuery(async (req, res, db) => {
-    const studentId = Number.parseInt(req.query.student_id, 10);
-    if (!Number.isInteger(studentId) || studentId <= 0) {
-      return res.status(400).json({ message: "student_id wajib diisi." });
-    }
-    if (!(await isActiveChild(db, req.user.id, studentId))) {
-      return res.status(403).json({ message: NO_ACCESS });
+    let studentId = req.user.id;
+    if (req.user.role === "student") {
+      if (!(await isActiveStudent(db, studentId))) return res.json(emptyReport());
+    } else {
+      studentId = Number.parseInt(req.query.student_id, 10);
+      if (!Number.isInteger(studentId) || studentId <= 0) {
+        return res.status(400).json({ message: "student_id wajib diisi." });
+      }
+      if (!(await isActiveChild(db, req.user.id, studentId))) {
+        return res.status(403).json({ message: NO_ACCESS });
+      }
     }
 
     if (!(await hasTable(db, "tahfiz", "t_ayah"))) {
