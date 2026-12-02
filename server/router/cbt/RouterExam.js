@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { isIP } from "node:net";
 import pool from "../../config/connection.js";
@@ -546,9 +547,73 @@ const isShortAnswerCorrect = (questionOptions = [], answerValue) => {
   );
 };
 
-const getMatchAutoScore = ({ answerValue, maxPoints }) => {
+// ---------------------------------------------------------------------------
+// Soal menjodohkan (q_type 6) untuk siswa.
+// Jawaban benar bila leftId === rightId (keduanya id c_question_options), jadi id
+// kanan yang asli tidak boleh sampai ke siswa. Siswa menerima id samaran per
+// siswa; server menerjemahkannya saat menyimpan dan saat mengirim jawaban
+// tersimpan. answer_json di database tetap memakai id asli.
+// ---------------------------------------------------------------------------
+const MATCH_TOKEN_PREFIX = "m";
+
+const studentMatchToken = (examId, studentId, optionId) =>
+  MATCH_TOKEN_PREFIX +
+  crypto
+    .createHmac("sha256", `${process.env.JWT}:cbt-match`)
+    .update(`${examId}:${studentId}:${optionId}`)
+    .digest("hex")
+    .slice(0, 16);
+
+const readRawMatchPairs = (value) => {
+  if (!value) return [];
+  if (Array.isArray(value)) {
+    return value.map((pair) => ({
+      left: pair?.leftId ?? pair?.left_id ?? pair?.left,
+      right: pair?.rightId ?? pair?.right_id ?? pair?.right,
+    }));
+  }
+  if (typeof value === "object") {
+    for (const key of ["pairs", "matches", "answer", "answers", "selected"]) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) {
+        const nested = readRawMatchPairs(value[key]);
+        if (nested.length > 0) return nested;
+      }
+    }
+    return Object.entries(value).map(([left, right]) => ({ left, right }));
+  }
+  return [];
+};
+
+/** Jawaban dari siswa (id kanan samaran) → pasangan id asli. Pasangan lain dibuang. */
+const resolveStudentMatchAnswer = ({ answer, optionIds, examId, studentId }) => {
+  const validIds = new Set(optionIds.map((id) => Number(id)));
+  const tokenToId = new Map(
+    optionIds.map((id) => [studentMatchToken(examId, studentId, id), Number(id)]),
+  );
+  const usedLeft = new Set();
+  return readRawMatchPairs(answer).reduce((pairs, { left, right }) => {
+    const leftId = parseInt(left, 10);
+    const rightId = tokenToId.get(String(right ?? ""));
+    if (!validIds.has(leftId) || !rightId || usedLeft.has(leftId)) return pairs;
+    usedLeft.add(leftId);
+    pairs.push({ leftId, rightId });
+    return pairs;
+  }, []);
+};
+
+/** Jawaban tersimpan (id asli) → bentuk yang dikirim ke siswa (id kanan samaran). */
+const presentStudentMatchAnswer = ({ answer, examId, studentId }) =>
+  extractMatchPairs(answer).map(({ leftId, rightId }) => ({
+    leftId,
+    rightId: studentMatchToken(examId, studentId, rightId),
+  }));
+
+// totalItems: jumlah premis soal. Tanpa itu, nilai dibagi jumlah pasangan yang
+// dikirim (perilaku lama untuk laporan); saat siswa menyimpan, pembaginya
+// jumlah premis agar mengirim sebagian pasangan tidak bernilai penuh.
+const getMatchAutoScore = ({ answerValue, maxPoints, totalItems = 0 }) => {
   const pairs = extractMatchPairs(answerValue);
-  const totalPairs = pairs.length;
+  const totalPairs = Math.max(pairs.length, Number(totalItems) || 0);
   if (totalPairs < 1) {
     return {
       totalPairs: 0,
@@ -1690,11 +1755,24 @@ router.get(
       questions.forEach((question) => {
         // Kunci jawaban tidak boleh sampai ke siswa: is_correct tidak diambil,
         // dan opsi esai/isian singkat (daftar jawaban yang diterima) tidak dikirim.
-        question.options = STUDENT_TEXT_ANSWER_TYPES.includes(question.q_type)
+        const questionOptions = STUDENT_TEXT_ANSWER_TYPES.includes(question.q_type)
           ? []
           : options.filter((opt) => opt.question_id === question.id);
-        if (question.q_type === 6 && question.options.length > 0) {
-          question.right_options = shuffleArray(question.options);
+        if (question.q_type === 6) {
+          // Premis tanpa pasangannya; pasangan diacak dengan id samaran.
+          question.options = questionOptions.map(({ id, question_id, label }) => ({
+            id,
+            question_id,
+            label,
+          }));
+          question.right_options = shuffleArray(
+            questionOptions.map((opt) => ({
+              id: studentMatchToken(examId, userId, opt.id),
+              content: opt.content,
+            })),
+          );
+        } else {
+          question.options = questionOptions;
         }
       });
     }
@@ -1799,15 +1877,29 @@ router.get(
 
     const answerResult = await pool.query(
       `
-        SELECT question_id, answer_json, is_doubt
-        FROM cbt.c_student_answer
-        WHERE exam_id = $1 AND student_id = $2
-        ORDER BY question_id ASC
+        SELECT sa.question_id, sa.answer_json, sa.is_doubt, q.q_type
+        FROM cbt.c_student_answer sa
+        LEFT JOIN cbt.c_question q ON q.id = sa.question_id
+        WHERE sa.exam_id = $1 AND sa.student_id = $2
+        ORDER BY sa.question_id ASC
       `,
       [examId, userId],
     );
 
-    return res.json({ data: answerResult.rows });
+    const data = answerResult.rows.map(({ q_type, ...row }) =>
+      Number(q_type) === 6
+        ? {
+            ...row,
+            answer_json: presentStudentMatchAnswer({
+              answer: row.answer_json,
+              examId,
+              studentId: userId,
+            }),
+          }
+        : row,
+    );
+
+    return res.json({ data });
   }),
 );
 
@@ -1882,11 +1974,24 @@ router.post(
 
     const questionRow = questionCheck.rows[0];
     let autoScore = null;
+    let storedAnswer = answer;
 
     if (hasAnswer && Number(questionRow.q_type) === 6) {
+      const optionResult = await pool.query(
+        `SELECT id FROM cbt.c_question_options WHERE question_id = $1`,
+        [questionId],
+      );
+      const optionIds = optionResult.rows.map((row) => row.id);
+      storedAnswer = resolveStudentMatchAnswer({
+        answer,
+        optionIds,
+        examId,
+        studentId: userId,
+      });
       const matchScore = getMatchAutoScore({
-        answerValue: answer,
+        answerValue: storedAnswer,
         maxPoints: questionRow.score_point,
+        totalItems: optionIds.length,
       });
       autoScore = matchScore.score;
     }
@@ -1898,7 +2003,7 @@ router.post(
 
     if (hasAnswer) {
       insertFields.push("answer_json");
-      insertValues.push(JSON.stringify(answer));
+      insertValues.push(JSON.stringify(storedAnswer));
       insertPlaceholders.push(`$${insertValues.length}::jsonb`);
       updateSet.push("answer_json = EXCLUDED.answer_json");
     }
