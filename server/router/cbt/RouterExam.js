@@ -100,7 +100,7 @@ const normalizeIdList = (value) => {
     .filter((id) => Number.isInteger(id));
 };
 
-const resolveStudentExamScope = async (pool, studentId) => {
+export const resolveStudentExamScope = async (pool, studentId) => {
   const studentResult = await pool.query(
     `SELECT current_class_id, current_periode_id, homebase_id
      FROM u_students
