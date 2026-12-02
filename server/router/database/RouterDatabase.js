@@ -7,6 +7,7 @@ import { fileURLToPath } from "url";
 import pool from "../../config/connection.js";
 import { withQuery, withTransaction } from "../../utils/wrapper.js";
 import { authorize } from "../../middleware/authorize.js";
+import { createDatabaseMobileRouter } from "./mobile/index.js";
 
 const router = Router();
 const __filename = fileURLToPath(import.meta.url);
@@ -472,6 +473,118 @@ const runStudentDocumentUpload = (req, res) =>
       resolve();
     });
   });
+
+/** Error unggah berkas → pesan yang boleh dilihat pengguna (web & mobile). */
+const toDocumentUploadError = (error) => {
+  if (error instanceof multer.MulterError) {
+    error.statusCode = 400;
+    if (error.code === "LIMIT_FILE_SIZE") {
+      error.message = "Ukuran file melebihi 5 MB. Gunakan file yang lebih kecil.";
+    } else {
+      error.message = error.message || "Upload file gagal diproses.";
+    }
+  } else if (/Format file/i.test(error.message)) {
+    error.statusCode = 400;
+  } else {
+    error.statusCode = error.statusCode || 500;
+  }
+
+  error.message = error.message || "Gagal mengunggah berkas siswa.";
+  return error;
+};
+
+/**
+ * Simpan berkas yang sudah diunggah multer. Satu jenis = satu berkas: unggah
+ * ulang mengganti berkas lama (id tetap) dan menghapus file lamanya.
+ * @returns {Promise<{ created: boolean, document: object, message: string }>}
+ */
+const saveStudentDocumentUpload = async (client, { studentId, userId, file, documentType: rawType }) => {
+  const documentType = normalizeText(rawType).toLowerCase();
+  if (!documentType || !STUDENT_DOCUMENT_TYPES[documentType]) {
+    const invalidTypeError = new Error(
+      "Jenis berkas tidak valid. Pilih Ijazah, Akta Kelahiran, atau Kartu Keluarga.",
+    );
+    invalidTypeError.statusCode = 400;
+    throw invalidTypeError;
+  }
+
+  const existingDocument = await client.query(
+    `
+      SELECT id, file_path
+      FROM "database".u_student_documents
+      WHERE student_id = $1
+        AND document_type = $2
+      LIMIT 1
+    `,
+    [studentId, documentType],
+  );
+
+  let documentId;
+  if (existingDocument.rows.length > 0) {
+    documentId = existingDocument.rows[0].id;
+    await client.query(
+      `
+        UPDATE "database".u_student_documents
+        SET
+          file_name = $1,
+          original_file_name = $2,
+          file_path = $3,
+          mime_type = $4,
+          file_size = $5,
+          uploaded_by = $6,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = $7
+      `,
+      [file.filename, file.originalname, file.path, file.mimetype, file.size, userId, documentId],
+    );
+    removeFileIfExists(existingDocument.rows[0].file_path);
+  } else {
+    const insertResult = await client.query(
+      `
+        INSERT INTO "database".u_student_documents (
+          student_id,
+          document_type,
+          file_name,
+          original_file_name,
+          file_path,
+          mime_type,
+          file_size,
+          uploaded_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id
+      `,
+      [
+        studentId,
+        documentType,
+        file.filename,
+        file.originalname,
+        file.path,
+        file.mimetype,
+        file.size,
+        userId,
+      ],
+    );
+    documentId = insertResult.rows[0].id;
+  }
+
+  return {
+    created: existingDocument.rows.length === 0,
+    document: await getStudentDocumentById(client, studentId, documentId),
+    message: `Berkas ${STUDENT_DOCUMENT_TYPES[documentType]} berhasil disimpan.`,
+  };
+};
+
+/** Hapus berkas siswa. Mengembalikan pesan sukses, atau null bila tidak ditemukan. */
+const deleteStudentDocument = async (client, studentId, documentId) => {
+  const document = await getStudentDocumentById(client, studentId, documentId);
+  if (!document) return null;
+
+  await client.query(`DELETE FROM "database".u_student_documents WHERE id = $1`, [documentId]);
+  removeFileIfExists(document.file_path);
+
+  return `Berkas ${STUDENT_DOCUMENT_TYPES[document.document_type] || "siswa"} berhasil dihapus.`;
+};
 
 const getParentAccessScope = async ({ db, user, scope = "all" }) => {
   const homebaseId = user.homebase_id;
@@ -1951,109 +2064,22 @@ router.post(
       }
 
       uploadedFilePath = req.file.path;
-      const documentType = normalizeText(req.body?.document_type).toLowerCase();
-      if (!documentType || !STUDENT_DOCUMENT_TYPES[documentType]) {
-        const invalidTypeError = new Error(
-          "Jenis berkas tidak valid. Pilih Ijazah, Akta Kelahiran, atau Kartu Keluarga.",
-        );
-        invalidTypeError.statusCode = 400;
-        throw invalidTypeError;
-      }
+      const result = await saveStudentDocumentUpload(client, {
+        studentId,
+        userId: req.user.id,
+        file: req.file,
+        documentType: req.body?.document_type,
+      });
 
-      const existingDocument = await client.query(
-        `
-          SELECT id, file_path
-          FROM "database".u_student_documents
-          WHERE student_id = $1
-            AND document_type = $2
-          LIMIT 1
-        `,
-        [studentId, documentType],
-      );
-
-      let documentId;
-      if (existingDocument.rows.length > 0) {
-        documentId = existingDocument.rows[0].id;
-        await client.query(
-          `
-            UPDATE "database".u_student_documents
-            SET
-              file_name = $1,
-              original_file_name = $2,
-              file_path = $3,
-              mime_type = $4,
-              file_size = $5,
-              uploaded_by = $6,
-              updated_at = CURRENT_TIMESTAMP
-            WHERE id = $7
-          `,
-          [
-            req.file.filename,
-            req.file.originalname,
-            req.file.path,
-            req.file.mimetype,
-            req.file.size,
-            req.user.id,
-            documentId,
-          ],
-        );
-        removeFileIfExists(existingDocument.rows[0].file_path);
-      } else {
-        const insertResult = await client.query(
-          `
-            INSERT INTO "database".u_student_documents (
-              student_id,
-              document_type,
-              file_name,
-              original_file_name,
-              file_path,
-              mime_type,
-              file_size,
-              uploaded_by
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING id
-          `,
-          [
-            studentId,
-            documentType,
-            req.file.filename,
-            req.file.originalname,
-            req.file.path,
-            req.file.mimetype,
-            req.file.size,
-            req.user.id,
-          ],
-        );
-        documentId = insertResult.rows[0].id;
-      }
-
-      const document = await getStudentDocumentById(client, studentId, documentId);
-
-      res.status(existingDocument.rows.length > 0 ? 200 : 201).json({
-        message: `Berkas ${STUDENT_DOCUMENT_TYPES[documentType]} berhasil disimpan.`,
-        data: mapStudentDocumentRow(document),
+      res.status(result.created ? 201 : 200).json({
+        message: result.message,
+        data: mapStudentDocumentRow(result.document),
       });
     } catch (error) {
       if (uploadedFilePath) {
         removeFileIfExists(uploadedFilePath);
       }
-
-      if (error instanceof multer.MulterError) {
-        error.statusCode = 400;
-        if (error.code === "LIMIT_FILE_SIZE") {
-          error.message = "Ukuran file melebihi 5 MB. Gunakan file yang lebih kecil.";
-        } else {
-          error.message = error.message || "Upload file gagal diproses.";
-        }
-      } else if (/Format file/i.test(error.message)) {
-        error.statusCode = 400;
-      } else {
-        error.statusCode = error.statusCode || 500;
-      }
-
-      error.message = error.message || "Gagal mengunggah berkas siswa.";
-      throw error;
+      throw toDocumentUploadError(error);
     }
   }),
 );
@@ -2070,18 +2096,13 @@ router.delete(
       return res.status(400).json({ message: "ID dokumen tidak valid." });
     }
 
-    const document = await getStudentDocumentById(client, studentId, documentId);
+    const message = await deleteStudentDocument(client, studentId, documentId);
 
-    if (!document) {
+    if (!message) {
       return res.status(404).json({ message: "Dokumen siswa tidak ditemukan." });
     }
 
-    await client.query(`DELETE FROM "database".u_student_documents WHERE id = $1`, [documentId]);
-    removeFileIfExists(document.file_path);
-
-    res.status(200).json({
-      message: `Berkas ${STUDENT_DOCUMENT_TYPES[document.document_type] || "siswa"} berhasil dihapus.`,
-    });
+    res.status(200).json({ message });
   }),
 );
 
@@ -2604,82 +2625,8 @@ router.get(
   "/parent/students",
   authorize("parent"),
   withQuery(async (req, res, pool) => {
-    const parentUserId = req.user.id;
-
-    const query = `
-      SELECT
-        u.id AS student_id,
-        u.full_name,
-        u.gender,
-        s.nis,
-        s.nisn,
-        s.birth_place,
-        s.birth_date,
-        s.height,
-        s.weight,
-        s.head_circumference,
-        s.order_number,
-        s.siblings_count,
-        s.address,
-        s.postal_code,
-        hb.name AS education_unit,
-        pe.name AS academic_year,
-        cl.name AS class_name,
-        gr.name AS grade_name,
-        fam.father_name,
-        fam.father_nik,
-        fam.father_birth_place,
-        fam.father_birth_date,
-        fam.father_phone,
-        fam.mother_name,
-        fam.mother_nik,
-        fam.mother_birth_place,
-        fam.mother_birth_date,
-        fam.mother_phone,
-        COALESCE(sib.siblings, '[]'::json) AS siblings
-      FROM u_parent_students p
-      JOIN u_students s ON s.user_id = p.student_id
-      JOIN u_users u ON u.id = s.user_id
-      LEFT JOIN a_homebase hb ON hb.id = s.homebase_id
-      LEFT JOIN a_class cl ON cl.id = s.current_class_id
-      LEFT JOIN a_grade gr ON gr.id = cl.grade_id
-      LEFT JOIN a_periode pe ON pe.id = s.current_periode_id
-      LEFT JOIN LATERAL (
-        SELECT
-          sf.father_name,
-          sf.father_nik,
-          sf.father_birth_place,
-          sf.father_birth_date,
-          sf.father_phone,
-          sf.mother_name,
-          sf.mother_nik,
-          sf.mother_birth_place,
-          sf.mother_birth_date,
-          sf.mother_phone
-        FROM "database".u_student_families sf
-        WHERE sf.student_id = s.user_id
-        ORDER BY sf.id DESC
-        LIMIT 1
-      ) fam ON true
-      LEFT JOIN LATERAL (
-        SELECT json_agg(
-          json_build_object(
-            'id', ss.id,
-            'name', ss.name,
-            'gender', ss.gender,
-            'birth_date', ss.birth_date
-          )
-          ORDER BY ss.birth_date ASC NULLS LAST, ss.id ASC
-        ) AS siblings
-        FROM "database".u_student_siblings ss
-        WHERE ss.student_id = s.user_id
-      ) sib ON true
-      WHERE p.parent_user_id = $1
-      ORDER BY u.full_name ASC
-    `;
-
-    const result = await pool.query(query, [parentUserId]);
-    const data = result.rows.map((row) => {
+    const rows = await loadParentStudentProfiles(pool, req.user.id);
+    const data = rows.map((row) => {
       const completion = calculateCompletion(row);
       return {
         ...row,
@@ -2691,6 +2638,85 @@ router.get(
     res.status(200).json({ data });
   }),
 );
+
+/** Profil anak milik orang tua (semua anak, atau satu bila studentId diisi). */
+const loadParentStudentProfiles = async (db, parentUserId, studentId = null) => {
+  const query = `
+    SELECT
+      u.id AS student_id,
+      u.full_name,
+      u.gender,
+      s.nis,
+      s.nisn,
+      s.birth_place,
+      s.birth_date,
+      s.height,
+      s.weight,
+      s.head_circumference,
+      s.order_number,
+      s.siblings_count,
+      s.address,
+      s.postal_code,
+      hb.name AS education_unit,
+      pe.name AS academic_year,
+      cl.name AS class_name,
+      gr.name AS grade_name,
+      fam.father_name,
+      fam.father_nik,
+      fam.father_birth_place,
+      fam.father_birth_date,
+      fam.father_phone,
+      fam.mother_name,
+      fam.mother_nik,
+      fam.mother_birth_place,
+      fam.mother_birth_date,
+      fam.mother_phone,
+      COALESCE(sib.siblings, '[]'::json) AS siblings
+    FROM u_parent_students p
+    JOIN u_students s ON s.user_id = p.student_id
+    JOIN u_users u ON u.id = s.user_id
+    LEFT JOIN a_homebase hb ON hb.id = s.homebase_id
+    LEFT JOIN a_class cl ON cl.id = s.current_class_id
+    LEFT JOIN a_grade gr ON gr.id = cl.grade_id
+    LEFT JOIN a_periode pe ON pe.id = s.current_periode_id
+    LEFT JOIN LATERAL (
+      SELECT
+        sf.father_name,
+        sf.father_nik,
+        sf.father_birth_place,
+        sf.father_birth_date,
+        sf.father_phone,
+        sf.mother_name,
+        sf.mother_nik,
+        sf.mother_birth_place,
+        sf.mother_birth_date,
+        sf.mother_phone
+      FROM "database".u_student_families sf
+      WHERE sf.student_id = s.user_id
+      ORDER BY sf.id DESC
+      LIMIT 1
+    ) fam ON true
+    LEFT JOIN LATERAL (
+      SELECT json_agg(
+        json_build_object(
+          'id', ss.id,
+          'name', ss.name,
+          'gender', ss.gender,
+          'birth_date', ss.birth_date
+        )
+        ORDER BY ss.birth_date ASC NULLS LAST, ss.id ASC
+      ) AS siblings
+      FROM "database".u_student_siblings ss
+      WHERE ss.student_id = s.user_id
+    ) sib ON true
+    WHERE p.parent_user_id = $1
+      AND ($2::int IS NULL OR p.student_id = $2::int)
+    ORDER BY u.full_name ASC
+  `;
+
+  const result = await db.query(query, [parentUserId, studentId]);
+  return result.rows;
+};
 
 router.put(
   "/parent/students/:studentId",
@@ -2724,4 +2750,23 @@ router.put(
     res.status(200).json({ message: "Data siswa berhasil diperbarui." });
   }),
 );
+
+// Aplikasi Android orang tua: /api/database/mobile/* (mobile/docs/RANCANGAN.md §4.5).
+router.use(
+  "/mobile",
+  createDatabaseMobileRouter({
+    STUDENT_DOCUMENT_TYPES,
+    calculateCompletion,
+    deleteStudentDocument,
+    getStudentDocumentById,
+    listStudentDocuments,
+    loadParentStudentProfiles,
+    removeFileIfExists,
+    runStudentDocumentUpload,
+    saveStudentDocumentUpload,
+    toDocumentUploadError,
+    updateStudentProfileData,
+  }),
+);
+
 export default router;
