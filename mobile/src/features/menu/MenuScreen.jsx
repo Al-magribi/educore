@@ -1,4 +1,4 @@
-// Tab "Menu": daftar fitur selain absensi (Laporan Akademik, Poin, dst).
+// Tab "Menu": Absensi, Laporan Akademik, Poin, dst.
 import { router } from "expo-router";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useSelector } from "react-redux";

@@ -533,7 +533,7 @@ describe("alur aplikasi terhadap mock server", () => {
     const page = await run(store, notificationsApi.endpoints.getNotifications).unwrap();
     const route = routeForNotification(page.pages[0].items[0].data);
     expect(route).toEqual({
-      pathname: "/attendance",
+      pathname: "/menu/attendance",
       params: { student_id: "101", date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) },
     });
 

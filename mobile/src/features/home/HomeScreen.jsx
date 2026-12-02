@@ -1,9 +1,12 @@
-// Beranda: absensi hari ini (+ ringkasan bulan untuk siswa). Orang tua memilih
-// anak lewat ChildSwitcher (docs/RANCANGAN.md §3.3).
+// Beranda: absensi hari ini + ringkasan. Siswa: kehadiran bulan ini. Orang tua
+// memilih anak lewat ChildSwitcher, lalu melihat ringkasan kehadiran, tagihan,
+// tabungan, hafalan, dan poin anak itu (docs/RANCANGAN.md §3.3).
 import { router } from "expo-router";
 import { CalendarCheck } from "../../ui/icons";
 import { StyleSheet, View } from "react-native";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
+
+import { api } from "../../api/api";
 
 import { spacing } from "../../theme/tokens";
 import {
@@ -22,11 +25,13 @@ import { useChildren } from "../attendance/useChildren";
 import { selectUser } from "../auth/sessionSlice";
 import PushPermissionCard from "../notifications/PushPermissionCard";
 import CurrentSchoolLogo from "../school/CurrentSchoolLogo";
+import ChildSummary from "./ChildSummary";
 import { selectSchool } from "../school/schoolSlice";
 
 const firstName = (name) => displayName(name).split(/\s+/)[0];
 
 export default function HomeScreen() {
+  const dispatch = useDispatch();
   const user = useSelector(selectUser);
   const { school, host } = useSelector(selectSchool);
   const { home, isParent, children, students, selected, select } = useChildren();
@@ -41,7 +46,13 @@ export default function HomeScreen() {
     />
   );
 
-  const openAttendance = () => router.navigate("/attendance");
+  // Tarik ke bawah: muat ulang /home dan semua kartu ringkasan.
+  const refresh = () => {
+    dispatch(api.util.invalidateTags(["Attendance", "Bills", "Savings", "Tahfiz", "Points"]));
+    refetch();
+  };
+
+  const openAttendance = () => router.push("/menu/attendance", { withAnchor: true });
 
   let content;
   if (isLoading) {
@@ -66,6 +77,7 @@ export default function HomeScreen() {
       <>
         <ChildSwitcher students={students} selectedId={selected?.id} onSelect={select} />
         <AttendanceTodayCard item={today} title={displayName(selected?.full_name)} />
+        {selected ? <ChildSummary studentId={selected.id} /> : null}
         <Button
           title={`Lihat riwayat absensi ${firstName(selected?.full_name)}`}
           variant="secondary"
@@ -92,7 +104,7 @@ export default function HomeScreen() {
   }
 
   return (
-    <Screen onRefresh={refetch} refreshing={isFetching && !isLoading}>
+    <Screen onRefresh={refresh} refreshing={isFetching && !isLoading}>
       {header}
       <View style={styles.section}>
         <PushPermissionCard mode="prompt" />

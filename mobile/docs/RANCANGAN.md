@@ -497,7 +497,7 @@ mobile/
 │   │   ├── index.jsx        # redirect sesuai state (domain/token)
 │   │   ├── (onboarding)/school.jsx
 │   │   ├── (auth)/login.jsx
-│   │   └── (tabs)/_layout.jsx, home.jsx, attendance.jsx, notifications.jsx, account.jsx
+│   │   └── (tabs)/_layout.jsx, home.jsx, menu/ (Absensi + menu lain), notifications.jsx, account.jsx
 │   ├── api/                 # RTK Query: baseQuery dinamis (domain + Bearer), endpoint per domain
 │   ├── features/            # school, auth, home, attendance, notifications, account, app (slice + api + hooks + layar)
 │   ├── push/                # registrasi token, handler tap, channel Android

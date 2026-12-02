@@ -57,6 +57,6 @@ export function usePushSetup() {
       dispatch(notificationsApi.endpoints.markNotificationsRead.initiate({ ids: [id] }));
     }
     dispatch(api.util.invalidateTags(["Home", "Attendance"]));
-    router.navigate(routeForNotification(data));
+    router.navigate(routeForNotification(data), { withAnchor: true });
   }, [dispatch, lastResponse]);
 }

@@ -1,7 +1,7 @@
-// Parameter opsional dari notifikasi: ?student_id=101&date=2026-11-28
+// Absensi (di dalam tab Menu). Parameter opsional dari notifikasi: ?student_id=101&date=2026-11-28
 import { useLocalSearchParams } from "expo-router";
 
-import AttendanceScreen from "../../features/attendance/AttendanceScreen";
+import AttendanceScreen from "../../../features/attendance/AttendanceScreen";
 
 export default function AttendanceRoute() {
   const { student_id: studentId, date } = useLocalSearchParams();

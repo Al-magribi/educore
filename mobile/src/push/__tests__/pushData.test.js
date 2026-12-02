@@ -20,12 +20,12 @@ describe("routeForNotification", () => {
         date: "2026-12-01",
         notification_id: 62,
       }),
-    ).toEqual({ pathname: "/attendance", params: { student_id: "101", date: "2026-12-01" } });
+    ).toEqual({ pathname: "/menu/attendance", params: { student_id: "101", date: "2026-12-01" } });
   });
 
   it("data absensi rusak tetap membuka Absensi tanpa parameter", () => {
     expect(routeForNotification({ type: "attendance", student_id: "x", date: "kemarin" })).toEqual({
-      pathname: "/attendance",
+      pathname: "/menu/attendance",
       params: {},
     });
   });

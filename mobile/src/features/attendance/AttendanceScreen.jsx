@@ -8,11 +8,9 @@ import { colors, spacing } from "../../theme/tokens";
 import {
   AttendanceSummary,
   ChildSwitcher,
-  displayName,
   EmptyState,
   ErrorState,
   OfflineBanner,
-  ScreenHeader,
   Skeleton,
 } from "../../ui";
 import { currentMonthJakarta, formatMonth, shiftMonth } from "../../utils/datetime";
@@ -89,10 +87,6 @@ export default function AttendanceScreen({ focus }) {
 
   const header = (
     <View style={styles.header}>
-      <ScreenHeader
-        title="Absensi"
-        subtitle={isParent && selected ? displayName(selected.full_name) : undefined}
-      />
       <ChildSwitcher students={students} selectedId={selected?.id} onSelect={changeChild} />
       <MonthSwitcher month={month} onChange={changeMonth} />
       {loading ? (
@@ -129,7 +123,7 @@ export default function AttendanceScreen({ focus }) {
   }
 
   return (
-    <SafeAreaView edges={["top", "left", "right"]} style={styles.root}>
+    <SafeAreaView edges={["left", "right"]} style={styles.root}>
       <OfflineBanner />
       <FlatList
         ref={listRef}

@@ -22,7 +22,7 @@ export function dataOfResponse(response) {
 export const notificationIdOf = (data) => positiveInt(data?.notification_id);
 
 /**
- * Tujuan saat notifikasi diketuk. Absensi → tab Absensi pada anak & tanggal
+ * Tujuan saat notifikasi diketuk. Absensi → layar Absensi (tab Menu) pada anak & tanggal
  * terkait; jenis lain (atau data rusak) → tab Notifikasi.
  * @returns {{ pathname: string, params?: Record<string, string> }}
  */
@@ -32,7 +32,7 @@ export function routeForNotification(data) {
     const studentId = positiveInt(data.student_id);
     if (studentId) params.student_id = String(studentId);
     if (typeof data.date === "string" && DATE_PATTERN.test(data.date)) params.date = data.date;
-    return { pathname: "/attendance", params };
+    return { pathname: "/menu/attendance", params };
   }
   return { pathname: "/notifications" };
 }

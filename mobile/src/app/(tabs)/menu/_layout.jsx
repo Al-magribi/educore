@@ -3,6 +3,10 @@ import { Stack } from "expo-router";
 
 import { colors, fonts } from "../../../theme/tokens";
 
+// Dibuka langsung dari notifikasi (/menu/attendance): daftar menu tetap ada di
+// bawahnya agar tombol kembali berfungsi.
+export const unstable_settings = { initialRouteName: "index" };
+
 export default function MenuLayout() {
   return (
     <Stack
@@ -15,6 +19,7 @@ export default function MenuLayout() {
       }}
     >
       <Stack.Screen name="index" options={{ headerShown: false }} />
+      <Stack.Screen name="attendance" options={{ title: "Absensi" }} />
       <Stack.Screen name="academic" options={{ title: "Laporan Akademik" }} />
       <Stack.Screen name="points" options={{ title: "Poin Siswa" }} />
       <Stack.Screen name="bills" options={{ title: "Pembayaran" }} />

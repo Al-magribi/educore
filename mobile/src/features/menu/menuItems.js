@@ -1,10 +1,11 @@
-// Daftar menu tab "Menu" (fitur selain absensi). Satu entri per layar.
-// Menu tampil bila role cocok DAN server sekolah mengumumkan fiturnya di
+// Daftar menu tab "Menu". Satu entri per layar.
+// Menu tampil bila role cocok DAN (tanpa `feature`, atau server sekolah mengumumkan fiturnya di
 // appInfo.mobile.features, karena server bisa lebih lama dari aplikasi
 // atau produknya tidak membawa domain itu (mobile/CLAUDE.md §2).
 import {
   Award,
   BookOpen,
+  CalendarCheck,
   FileText,
   GraduationCap,
   IdCard,
@@ -18,13 +19,22 @@ import {
  * @property {string} title
  * @property {string} description
  * @property {import("react").ComponentType<any>} icon
- * @property {string} feature   kunci di appInfo.mobile.features
+ * @property {string|null} feature   kunci di appInfo.mobile.features; null = fitur inti (selalu ada)
  * @property {string[]} roles
  * @property {string} href      rute expo-router
  */
 
 /** @type {MenuItem[]} */
 export const MENU_ITEMS = [
+  {
+    key: "attendance",
+    title: "Absensi",
+    description: "Riwayat datang dan pulang per bulan",
+    icon: CalendarCheck,
+    feature: null,
+    roles: ["student", "parent"],
+    href: "/menu/attendance",
+  },
   {
     key: "academic",
     title: "Laporan Akademik",
@@ -97,5 +107,5 @@ export const MENU_ITEMS = [
 export function visibleMenuItems({ role, features }) {
   if (!role) return [];
   const available = new Set(features ?? []);
-  return MENU_ITEMS.filter((item) => item.roles.includes(role) && available.has(item.feature));
+  return MENU_ITEMS.filter((item) => item.roles.includes(role) && (!item.feature || available.has(item.feature)));
 }

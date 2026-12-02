@@ -2,7 +2,13 @@
 import { router } from "expo-router";
 import { BellOff, CheckCheck } from "../../ui/icons";
 import { useCallback, useMemo } from "react";
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  FlatList,
+  RefreshControl,
+  StyleSheet,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors, spacing } from "../../theme/tokens";
@@ -34,9 +40,13 @@ export default function NotificationsScreen() {
     fetchNextPage,
     refetch,
   } = useGetNotificationsInfiniteQuery();
-  const [markRead, { isLoading: markingAll }] = useMarkNotificationsReadMutation();
+  const [markRead, { isLoading: markingAll }] =
+    useMarkNotificationsReadMutation();
 
-  const items = useMemo(() => data?.pages.flatMap((p) => p.items) ?? [], [data]);
+  const items = useMemo(
+    () => data?.pages.flatMap((p) => p.items) ?? [],
+    [data],
+  );
   const unread = selectUnreadCount(data);
 
   const open = useCallback(
@@ -44,10 +54,16 @@ export default function NotificationsScreen() {
       if (!item.read_at) markRead({ ids: [item.id] });
       const { type, student_id: studentId, date } = item.data ?? {};
       if (type === "attendance") {
-        router.navigate({
-          pathname: "/attendance",
-          params: { ...(studentId ? { student_id: String(studentId) } : {}), ...(date ? { date } : {}) },
-        });
+        router.navigate(
+          {
+            pathname: "/menu/attendance",
+            params: {
+              ...(studentId ? { student_id: String(studentId) } : {}),
+              ...(date ? { date } : {}),
+            },
+          },
+          { withAnchor: true },
+        );
       }
     },
     [markRead],
@@ -88,7 +104,9 @@ export default function NotificationsScreen() {
       </View>
     );
   } else if (error) {
-    empty = <ErrorState error={error} onRetry={refetch} retrying={isFetching} />;
+    empty = (
+      <ErrorState error={error} onRetry={refetch} retrying={isFetching} />
+    );
   } else {
     empty = (
       <EmptyState
@@ -105,7 +123,9 @@ export default function NotificationsScreen() {
       <FlatList
         data={items}
         keyExtractor={(item) => String(item.id)}
-        renderItem={({ item }) => <NotificationRow item={item} onPress={open} />}
+        renderItem={({ item }) => (
+          <NotificationRow item={item} onPress={open} />
+        )}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         ListFooterComponent={

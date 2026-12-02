@@ -1,7 +1,7 @@
-// Tab bawah: Beranda, Absensi, Menu (bila ada menu untuk user ini),
+// Tab bawah: Beranda, Menu (Absensi + fitur lain),
 // Notifikasi (badge belum dibaca), Akun.
 import { Tabs } from "expo-router";
-import { Bell, CalendarCheck, House, LayoutGrid, UserRound } from "../../ui/icons";
+import { Bell, House, LayoutGrid, UserRound } from "../../ui/icons";
 
 import { useSessionUser } from "../../features/auth/useSessionUser";
 import { useMenuItems } from "../../features/menu/useMenuItems";
@@ -40,15 +40,11 @@ export default function TabsLayout() {
     >
       <Tabs.Screen name="home" options={{ title: "Beranda", tabBarIcon: icon(House) }} />
       <Tabs.Screen
-        name="attendance"
-        options={{ title: "Absensi", tabBarIcon: icon(CalendarCheck) }}
-      />
-      <Tabs.Screen
         name="menu"
         options={{
           title: "Menu",
           tabBarIcon: icon(LayoutGrid),
-          // Siswa / sekolah tanpa fitur tambahan: tab disembunyikan.
+          // Absensi selalu ada, jadi tab ini praktis selalu tampil setelah role diketahui.
           href: hasMenu ? undefined : null,
         }}
       />

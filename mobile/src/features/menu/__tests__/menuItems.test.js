@@ -14,7 +14,16 @@ const ALL = [
 describe("visibleMenuItems", () => {
   it("menampilkan menu orang tua yang fiturnya ada di server", () => {
     const keys = visibleMenuItems({ role: "parent", features: ALL }).map((i) => i.key);
-    expect(keys).toEqual(["academic", "points", "bills", "savings", "tahfiz", "profile", "documents"]);
+    expect(keys).toEqual([
+      "attendance",
+      "academic",
+      "points",
+      "bills",
+      "savings",
+      "tahfiz",
+      "profile",
+      "documents",
+    ]);
   });
 
   it("produk tanpa finance tidak menampilkan menu keuangan", () => {
@@ -22,18 +31,23 @@ describe("visibleMenuItems", () => {
       role: "parent",
       features: ["academic_report", "student_points"],
     }).map((i) => i.key);
-    expect(keys).toEqual(["academic", "points"]);
+    expect(keys).toEqual(["attendance", "academic", "points"]);
   });
 
   it("menyembunyikan menu yang fiturnya tidak diumumkan server", () => {
     const keys = visibleMenuItems({ role: "parent", features: ["academic_report"] }).map(
       (i) => i.key,
     );
-    expect(keys).toEqual(["academic"]);
+    expect(keys).toEqual(["attendance", "academic"]);
   });
 
-  it("kosong untuk siswa dan sebelum role diketahui", () => {
-    expect(visibleMenuItems({ role: "student", features: ALL })).toEqual([]);
+  it("siswa hanya mendapat Absensi; kosong sebelum role diketahui", () => {
+    expect(visibleMenuItems({ role: "student", features: ALL }).map((i) => i.key)).toEqual([
+      "attendance",
+    ]);
+    expect(visibleMenuItems({ role: "parent", features: [] }).map((i) => i.key)).toEqual([
+      "attendance",
+    ]);
     expect(visibleMenuItems({ role: null, features: ALL })).toEqual([]);
   });
 
