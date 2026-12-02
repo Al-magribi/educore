@@ -13,9 +13,13 @@ import honorarium from "./RouterHonorarium.js";
 import honorariumPayroll from "./RouterHonorariumPayroll.js";
 import report from "./RouterReport.js";
 import financeStaff from "./RouterFinanceStaff.js";
+import mobile from "./mobile/index.js";
 
 const RouterFinance = Router();
 
+// Aplikasi Android orang tua: /api/finance/mobile/*. Dipasang lebih dulu agar
+// tidak tertangkap router lain.
+RouterFinance.use("/mobile", mobile);
 RouterFinance.use(dashboard);
 RouterFinance.use(monthly);
 RouterFinance.use(others);

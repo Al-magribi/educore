@@ -27,7 +27,7 @@ const financeAssetDir = path.join("server", "assets", "finance");
 
 fs.mkdirSync(financeAssetDir, { recursive: true });
 
-const proofStorage = multer.diskStorage({
+export const proofStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, financeAssetDir);
   },
@@ -330,7 +330,7 @@ const getOrCreateOtherInvoiceItem = async ({
   });
 };
 
-const getParentPaymentSetup = async (db, homebaseId) => {
+export const getParentPaymentSetup = async (db, homebaseId) => {
   const [gatewayResult, bankResult, methodResult] = await Promise.all([
     db.query(
       `
@@ -433,7 +433,7 @@ const getParentPaymentSetup = async (db, homebaseId) => {
   };
 };
 
-const buildSummary = ({ sppItems, otherItems }) => {
+export const buildSummary = ({ sppItems, otherItems }) => {
   const allItems = [...sppItems, ...otherItems];
 
   return {
@@ -459,7 +459,7 @@ const buildSummary = ({ sppItems, otherItems }) => {
   };
 };
 
-const getSppItems = async ({ db, homebaseId, periodeId, studentId, gradeId }) => {
+export const getSppItems = async ({ db, homebaseId, periodeId, studentId, gradeId }) => {
   if (!homebaseId || !periodeId || !studentId || !gradeId) {
     return [];
   }
@@ -580,7 +580,7 @@ const getSppItems = async ({ db, homebaseId, periodeId, studentId, gradeId }) =>
     });
 };
 
-const getOtherItems = async ({
+export const getOtherItems = async ({
   db,
   homebaseId,
   periodeId,
@@ -804,7 +804,7 @@ const getOtherItems = async ({
     );
 };
 
-const resolveParentScopedContext = async ({
+export const resolveParentScopedContext = async ({
   db,
   parentUserId,
   requestedStudentId,
@@ -1286,268 +1286,289 @@ router.post(
   },
 );
 
-router.post(
-  "/parent/transactions/payments",
-  authorize("parent"),
-  uploadPaymentProof.single("proof_file"),
-  withTransaction(async (req, res, client) => {
-    await ensureFinalFinanceTables(client);
+// Pesan dari ensureParentPayableItem ("Bulan SPP wajib dipilih", dst.) boleh dilihat
+// orang tua; error database (punya `code`) tetap disembunyikan oleh wrapper.
+const asClientError = (promise) =>
+  promise.catch((error) => {
+    if (!error.code && !error.statusCode) error.statusCode = 400;
+    throw error;
+  });
 
-    const studentId = parseOptionalInt(req.body.student_id);
-    const periodeId = parseOptionalInt(req.body.periode_id);
-    const itemType = String(req.body.item_type || "").trim().toLowerCase();
-    const billMonth = parseOptionalInt(req.body.bill_month);
-    const chargeId = parseOptionalInt(req.body.charge_id);
-    const componentId = parseOptionalInt(req.body.component_id);
-    const bankAccountId = parseOptionalInt(req.body.bank_account_id);
-    const notes = String(req.body.notes || "").trim() || null;
-    const requestedPaymentAmount = Number(req.body.payment_amount);
+/**
+ * Buat pembayaran orang tua (Midtrans atau transfer bank + bukti). Dipakai
+ * POST /parent/transactions/payments (web) dan POST /api/finance/mobile/payments.
+ * `respond(status, payload)` menerima balasan dalam bentuk respons web.
+ */
+export const submitParentPayment = async (client, { user, body, file }, respond) => {
+  await ensureFinalFinanceTables(client);
 
-    const scoped = await resolveParentScopedContext({
-      db: client,
-      parentUserId: req.user.id,
-      requestedStudentId: studentId,
-      requestedPeriodeId: periodeId,
+  const studentId = parseOptionalInt(body.student_id);
+  const periodeId = parseOptionalInt(body.periode_id);
+  const itemType = String(body.item_type || "").trim().toLowerCase();
+  const billMonth = parseOptionalInt(body.bill_month);
+  const chargeId = parseOptionalInt(body.charge_id);
+  const componentId = parseOptionalInt(body.component_id);
+  const bankAccountId = parseOptionalInt(body.bank_account_id);
+  const notes = String(body.notes || "").trim() || null;
+  const requestedPaymentAmount = Number(body.payment_amount);
+
+  const scoped = await resolveParentScopedContext({
+    db: client,
+    parentUserId: user.id,
+    requestedStudentId: studentId,
+    requestedPeriodeId: periodeId,
+  });
+
+  if (scoped.error) {
+    return respond(404, { message: scoped.error });
+  }
+
+  const { selectedStudent, selectedPeriode, enrollment } = scoped;
+  const paymentSetup = await getParentPaymentSetup(client, selectedStudent.homebase_id);
+
+  if (!selectedPeriode || !enrollment) {
+    return respond(400, {
+      message: "Periode aktif siswa belum tersedia untuk memproses pembayaran",
     });
+  }
 
-    if (scoped.error) {
-      return res.status(404).json({ message: scoped.error });
-    }
-
-    const { selectedStudent, selectedPeriode, enrollment } = scoped;
-    const paymentSetup = await getParentPaymentSetup(client, selectedStudent.homebase_id);
-
-    if (!selectedPeriode || !enrollment) {
-      return res.status(400).json({
-        message: "Periode aktif siswa belum tersedia untuk memproses pembayaran",
-      });
-    }
-
-    if (paymentSetup.mode === "unavailable") {
-      return res.status(400).json({
-        message: "Metode pembayaran belum dikonfigurasi untuk satuan siswa ini",
-      });
-    }
-
-    const payableItem = await ensureParentPayableItem({
-      client,
-      userId: req.user.id,
-      homebaseId: selectedStudent.homebase_id,
-      periodeId: selectedPeriode.id,
-      studentId: selectedStudent.student_id,
-      gradeId: enrollment.grade_id,
-      itemType,
-      billMonth,
-      chargeId,
-      componentId,
+  if (paymentSetup.mode === "unavailable") {
+    return respond(400, {
+      message: "Metode pembayaran belum dikonfigurasi untuk satuan siswa ini",
     });
+  }
 
-    if (payableItem.remaining_amount <= 0) {
-      return res.status(400).json({
-        message: "Tagihan ini sudah lunas dan tidak perlu dibayarkan lagi",
-      });
-    }
+  const payableItem = await asClientError(ensureParentPayableItem({
+    client,
+    userId: user.id,
+    homebaseId: selectedStudent.homebase_id,
+    periodeId: selectedPeriode.id,
+    studentId: selectedStudent.student_id,
+    gradeId: enrollment.grade_id,
+    itemType,
+    billMonth,
+    chargeId,
+    componentId,
+  }));
 
-    const payableAmount =
-      itemType === "other" && Number.isFinite(requestedPaymentAmount)
-        ? requestedPaymentAmount
-        : payableItem.remaining_amount;
+  if (payableItem.remaining_amount <= 0) {
+    return respond(400, {
+      message: "Tagihan ini sudah lunas dan tidak perlu dibayarkan lagi",
+    });
+  }
 
-    if (!Number.isFinite(payableAmount) || payableAmount <= 0) {
-      return res.status(400).json({
-        message: "Nominal pembayaran tidak valid",
-      });
-    }
+  const payableAmount =
+    itemType === "other" && Number.isFinite(requestedPaymentAmount)
+      ? requestedPaymentAmount
+      : payableItem.remaining_amount;
 
-    if (payableAmount > payableItem.remaining_amount) {
-      return res.status(400).json({
-        message: "Nominal pembayaran melebihi sisa tagihan",
-      });
-    }
+  if (!Number.isFinite(payableAmount) || payableAmount <= 0) {
+    return respond(400, {
+      message: "Nominal pembayaran tidak valid",
+    });
+  }
 
-    const pendingDuplicateResult = await client.query(
+  if (payableAmount > payableItem.remaining_amount) {
+    return respond(400, {
+      message: "Nominal pembayaran melebihi sisa tagihan",
+    });
+  }
+
+  const pendingDuplicateResult = await client.query(
+    `
+      SELECT p.id
+      FROM finance.payment p
+      JOIN finance.payment_allocation pa ON pa.payment_id = p.id
+      WHERE p.homebase_id = $1
+        AND p.student_id = $2
+        AND p.status = 'pending'
+        AND p.payment_source IN ('parent_manual', 'midtrans')
+        AND pa.invoice_item_id = $3
+      ORDER BY p.id DESC
+      LIMIT 1
+    `,
+    [selectedStudent.homebase_id, selectedStudent.student_id, payableItem.invoice_item_id],
+  );
+
+  if (pendingDuplicateResult.rowCount > 0) {
+    return respond(400, {
+      message:
+        "Masih ada pembayaran yang menunggu proses untuk tagihan ini. Selesaikan atau tunggu status sebelumnya terlebih dahulu",
+    });
+  }
+
+  const payerUserId = await getParentPayerUserId(
+    client,
+    selectedStudent.student_id,
+    user.id,
+  );
+
+  if (paymentSetup.mode === "midtrans") {
+    const gatewayConfigResult = await client.query(
       `
-        SELECT p.id
-        FROM finance.payment p
-        JOIN finance.payment_allocation pa ON pa.payment_id = p.id
-        WHERE p.homebase_id = $1
-          AND p.student_id = $2
-          AND p.status = 'pending'
-          AND p.payment_source IN ('parent_manual', 'midtrans')
-          AND pa.invoice_item_id = $3
-        ORDER BY p.id DESC
+        SELECT *
+        FROM finance.payment_gateway_config
+        WHERE homebase_id = $1
+          AND provider = 'midtrans'
+          AND is_active = true
+          AND snap_enabled = true
         LIMIT 1
       `,
-      [selectedStudent.homebase_id, selectedStudent.student_id, payableItem.invoice_item_id],
+      [selectedStudent.homebase_id],
     );
+    const gatewayConfig = gatewayConfigResult.rows[0] || null;
 
-    if (pendingDuplicateResult.rowCount > 0) {
-      return res.status(400).json({
-        message:
-          "Masih ada pembayaran yang menunggu proses untuk tagihan ini. Selesaikan atau tunggu status sebelumnya terlebih dahulu",
+    if (!gatewayConfig?.server_key_encrypted) {
+      return respond(400, {
+        message: "Konfigurasi Midtrans belum lengkap untuk satuan siswa ini",
       });
     }
 
-    const payerUserId = await getParentPayerUserId(
-      client,
-      selectedStudent.student_id,
-      req.user.id,
-    );
-
-    if (paymentSetup.mode === "midtrans") {
-      const gatewayConfigResult = await client.query(
-        `
-          SELECT *
-          FROM finance.payment_gateway_config
-          WHERE homebase_id = $1
-            AND provider = 'midtrans'
-            AND is_active = true
-            AND snap_enabled = true
-          LIMIT 1
-        `,
-        [selectedStudent.homebase_id],
-      );
-      const gatewayConfig = gatewayConfigResult.rows[0] || null;
-
-      if (!gatewayConfig?.server_key_encrypted) {
-        return res.status(400).json({
-          message: "Konfigurasi Midtrans belum lengkap untuk satuan siswa ini",
-        });
-      }
-
-      const paymentId = await createPendingParentPayment({
-        client,
-        homebaseId: selectedStudent.homebase_id,
-        studentId: selectedStudent.student_id,
-        payerUserId,
-        methodType: "midtrans",
-        methodName: "Midtrans",
-        paymentChannel: "Verifikasi Midtrans",
-        amount: payableAmount,
-        notes: notes || "Menunggu verifikasi Midtrans",
-        allocation: {
-          invoice_item_id: payableItem.invoice_item_id,
-          allocated_amount: payableAmount,
-        },
-        paymentSource: "midtrans",
-        initialStatus: "pending",
-      });
-
-      const orderId = `PARENT-${paymentId}-${Date.now()}`;
-      const snapPayload = await createMidtransSnapTransaction({
-        gatewayConfig,
-        orderId,
-        grossAmount: payableAmount,
-        itemDescription: payableItem.description,
-        student: {
-          student_name: selectedStudent.student_name,
-          homebase_name: selectedStudent.homebase_name,
-        },
-        parentName: req.user.full_name,
-      });
-
-      await client.query(
-        `
-          INSERT INTO finance.gateway_transaction (
-            payment_id,
-            provider,
-            order_id,
-            transaction_id,
-            transaction_status,
-            snap_token,
-            snap_redirect_url,
-            gross_amount,
-            currency,
-            raw_response,
-            last_synced_at
-          )
-          VALUES ($1, 'midtrans', $2, NULL, 'pending', $3, $4, $5, 'IDR', $6::jsonb, CURRENT_TIMESTAMP)
-        `,
-        [
-          paymentId,
-          orderId,
-          snapPayload?.token || null,
-          snapPayload?.redirect_url || null,
-          payableAmount,
-          JSON.stringify(snapPayload),
-        ],
-      );
-
-      return res.status(201).json({
-        status: "success",
-        message: "Transaksi Midtrans berhasil dibuat",
-        data: {
-          payment_id: paymentId,
-          order_id: orderId,
-          snap_token: snapPayload?.token || null,
-          snap_redirect_url: snapPayload?.redirect_url || null,
-          method: "midtrans",
-        },
-      });
-    }
-
-    if (!req.file || !bankAccountId) {
-      return res.status(400).json({
-        message: "Pilih rekening bank dan unggah bukti transfer terlebih dahulu",
-      });
-    }
-
-    const bankAccountResult = await client.query(
-      `
-        SELECT
-          ba.id,
-          ba.bank_name,
-          ba.account_name,
-          ba.account_number
-        FROM finance.bank_account ba
-        JOIN finance.payment_method pm ON pm.id = ba.payment_method_id
-        WHERE ba.id = $1
-          AND ba.homebase_id = $2
-          AND ba.is_active = true
-          AND pm.method_type = 'manual_bank'
-          AND pm.is_active = true
-        LIMIT 1
-      `,
-      [bankAccountId, selectedStudent.homebase_id],
-    );
-
-    if (bankAccountResult.rowCount === 0) {
-      return res.status(400).json({
-        message: "Rekening bank tidak ditemukan untuk satuan siswa ini",
-      });
-    }
-
-    const bankAccount = bankAccountResult.rows[0];
-    const proofUrl = `/assets/finance/${req.file.filename}`;
     const paymentId = await createPendingParentPayment({
       client,
       homebaseId: selectedStudent.homebase_id,
       studentId: selectedStudent.student_id,
       payerUserId,
-      methodType: "manual_bank",
-      methodName: "Transfer Bank",
-      bankAccountId: bankAccount.id,
-      paymentChannel: `${bankAccount.bank_name} Transfer`,
+      methodType: "midtrans",
+      methodName: "Midtrans",
+      paymentChannel: "Verifikasi Midtrans",
       amount: payableAmount,
-      notes,
-      proofUrl,
+      notes: notes || "Menunggu verifikasi Midtrans",
       allocation: {
         invoice_item_id: payableItem.invoice_item_id,
         allocated_amount: payableAmount,
       },
-      paymentSource: "parent_manual",
+      paymentSource: "midtrans",
+      initialStatus: "pending",
     });
 
-    return res.status(201).json({
+    const orderId = `PARENT-${paymentId}-${Date.now()}`;
+    const snapPayload = await createMidtransSnapTransaction({
+      gatewayConfig,
+      orderId,
+      grossAmount: payableAmount,
+      itemDescription: payableItem.description,
+      student: {
+        student_name: selectedStudent.student_name,
+        homebase_name: selectedStudent.homebase_name,
+      },
+      parentName: user.full_name,
+    });
+
+    await client.query(
+      `
+        INSERT INTO finance.gateway_transaction (
+          payment_id,
+          provider,
+          order_id,
+          transaction_id,
+          transaction_status,
+          snap_token,
+          snap_redirect_url,
+          gross_amount,
+          currency,
+          raw_response,
+          last_synced_at
+        )
+        VALUES ($1, 'midtrans', $2, NULL, 'pending', $3, $4, $5, 'IDR', $6::jsonb, CURRENT_TIMESTAMP)
+      `,
+      [
+        paymentId,
+        orderId,
+        snapPayload?.token || null,
+        snapPayload?.redirect_url || null,
+        payableAmount,
+        JSON.stringify(snapPayload),
+      ],
+    );
+
+    return respond(201, {
       status: "success",
-      message: "Bukti transfer berhasil dikirim dan menunggu verifikasi",
+      message: "Transaksi Midtrans berhasil dibuat",
       data: {
         payment_id: paymentId,
-        proof_url: proofUrl,
-        method: "bank_transfer",
+        order_id: orderId,
+        snap_token: snapPayload?.token || null,
+        snap_redirect_url: snapPayload?.redirect_url || null,
+        method: "midtrans",
       },
     });
-  }),
+  }
+
+  if (!file || !bankAccountId) {
+    return respond(400, {
+      message: "Pilih rekening bank dan unggah bukti transfer terlebih dahulu",
+    });
+  }
+
+  const bankAccountResult = await client.query(
+    `
+      SELECT
+        ba.id,
+        ba.bank_name,
+        ba.account_name,
+        ba.account_number
+      FROM finance.bank_account ba
+      JOIN finance.payment_method pm ON pm.id = ba.payment_method_id
+      WHERE ba.id = $1
+        AND ba.homebase_id = $2
+        AND ba.is_active = true
+        AND pm.method_type = 'manual_bank'
+        AND pm.is_active = true
+      LIMIT 1
+    `,
+    [bankAccountId, selectedStudent.homebase_id],
+  );
+
+  if (bankAccountResult.rowCount === 0) {
+    return respond(400, {
+      message: "Rekening bank tidak ditemukan untuk satuan siswa ini",
+    });
+  }
+
+  const bankAccount = bankAccountResult.rows[0];
+  const proofUrl = `/assets/finance/${file.filename}`;
+  const paymentId = await createPendingParentPayment({
+    client,
+    homebaseId: selectedStudent.homebase_id,
+    studentId: selectedStudent.student_id,
+    payerUserId,
+    methodType: "manual_bank",
+    methodName: "Transfer Bank",
+    bankAccountId: bankAccount.id,
+    paymentChannel: `${bankAccount.bank_name} Transfer`,
+    amount: payableAmount,
+    notes,
+    proofUrl,
+    allocation: {
+      invoice_item_id: payableItem.invoice_item_id,
+      allocated_amount: payableAmount,
+    },
+    paymentSource: "parent_manual",
+  });
+
+  return respond(201, {
+    status: "success",
+    message: "Bukti transfer berhasil dikirim dan menunggu verifikasi",
+    data: {
+      payment_id: paymentId,
+      proof_url: proofUrl,
+      method: "bank_transfer",
+    },
+  });
+};
+
+router.post(
+  "/parent/transactions/payments",
+  authorize("parent"),
+  uploadPaymentProof.single("proof_file"),
+  withTransaction(async (req, res, client) =>
+    submitParentPayment(
+      client,
+      { user: req.user, body: req.body, file: req.file },
+      (status, payload) => res.status(status).json(payload),
+    ),
+  ),
 );
 
 router.post(
