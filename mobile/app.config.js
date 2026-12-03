@@ -20,6 +20,8 @@ const NAME_SUFFIX = { development: " (Dev)", preview: " (Preview)" }[VARIANT] ||
 // jadi nilainya ditulis ulang di sini; samakan bila token berubah.
 const NAVY = "#1B365D";
 const PRIMARY = "#005A9C";
+// Warna lingkaran logo EduCore (assets/splash-icon.png): latar ikon adaptif.
+const LOGO_BG = "#01071B";
 
 export default {
   expo: {
@@ -34,7 +36,7 @@ export default {
     android: {
       package: `${BASE_PACKAGE}${PACKAGE_SUFFIX}`,
       adaptiveIcon: {
-        backgroundColor: NAVY,
+        backgroundColor: LOGO_BG,
         foregroundImage: "./assets/android-icon-foreground.png",
         backgroundImage: "./assets/android-icon-background.png",
         monochromeImage: "./assets/android-icon-monochrome.png",
