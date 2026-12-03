@@ -88,6 +88,15 @@ const Report = ({ exam_id, exam_name, token }) => {
       startAt: item.start_at || "-",
       status: item.status || "belum_masuk",
       violationCount: Number(item.violation_count) || 0,
+      // Terisi hanya selama siswa sedang di luar layar ujian.
+      awaySeconds:
+        item.away_seconds === null || item.away_seconds === undefined
+          ? null
+          : Number(item.away_seconds) || 0,
+      awayReason: item.away_reason || null,
+      violationReasons: item.violation_reasons || {},
+      lastViolationReason: item.last_violation_reason || null,
+      lastViolationAt: item.last_violation_at || null,
     }));
   }, [attendanceResponse]);
 

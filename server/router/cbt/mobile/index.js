@@ -125,9 +125,11 @@ router.post(
   ),
 );
 
-// POST /api/cbt/mobile/exams/:id/violation { action: "leave" | "return" | "expire" }
+// POST /api/cbt/mobile/exams/:id/violation
+//   { action: "leave" | "return" | "expire", reason?: "hidden" | "split" | "blur" | ... }
 // Dikirim aplikasi saat siswa meninggalkan atau kembali ke layar ujian. Masa
 // tenggang dihitung server dari away_started_at, sama dengan pindah tab di web.
+// reason opsional (aplikasi lama tidak mengirimnya → tercatat "unknown").
 router.post(
   "/exams/:id/violation",
   authorize("student"),
@@ -135,6 +137,8 @@ router.post(
     recordStudentExamAway(req, res, db, {
       exam_id: req.params.id,
       action: req.body?.action,
+      reason: req.body?.reason,
+      platform: "app",
     }),
   ),
 );

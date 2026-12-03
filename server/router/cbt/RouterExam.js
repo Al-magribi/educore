@@ -737,6 +737,47 @@ const getAllowAttendanceStatus = async (db) => {
 const VIOLATION_TOLERANCE_DEFAULT = 3;
 const VIOLATION_DURATION_DEFAULT = 5;
 
+// Jenis keluar dari layar ujian yang dikirim klien pada aksi "leave".
+// Klien lama (aplikasi versi lama) tidak mengirim reason → "unknown".
+const VIOLATION_REASONS = new Set([
+  "hidden", // pindah tab / aplikasi
+  "closed", // menutup atau memuat ulang halaman
+  "fullscreen_exit", // keluar dari layar penuh
+  "split", // split screen / jendela diperkecil / jendela mengambang
+  "blur", // fokus pindah ke jendela atau aplikasi lain
+]);
+const VIOLATION_PLATFORMS = new Set(["web", "app"]);
+
+const normalizeViolationReason = (value) => {
+  const reason = String(value || "").trim().toLowerCase();
+  return VIOLATION_REASONS.has(reason) ? reason : "unknown";
+};
+
+const normalizeViolationPlatform = (value) => {
+  const platform = String(value || "").trim().toLowerCase();
+  return VIOLATION_PLATFORMS.has(platform) ? platform : "web";
+};
+
+// Sama dengan database/patches/20261203_exam_violation_log.sql.
+const EXAM_VIOLATION_LOG_DDL = `
+  CREATE TABLE IF NOT EXISTS cbt.c_exam_violation_log (
+    id bigserial PRIMARY KEY,
+    exam_id integer NOT NULL REFERENCES cbt.c_exam(id) ON DELETE CASCADE,
+    student_id integer NOT NULL REFERENCES public.u_students(user_id) ON DELETE CASCADE,
+    reason varchar(32) NOT NULL DEFAULT 'unknown',
+    platform varchar(16) NOT NULL DEFAULT 'web',
+    user_agent text,
+    started_at timestamptz NOT NULL DEFAULT NOW(),
+    ended_at timestamptz,
+    counted boolean NOT NULL DEFAULT false
+  );
+  CREATE INDEX IF NOT EXISTS idx_exam_violation_log_student
+    ON cbt.c_exam_violation_log (exam_id, student_id, started_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_exam_violation_log_open
+    ON cbt.c_exam_violation_log (exam_id, student_id)
+    WHERE ended_at IS NULL;
+`;
+
 let examSecurityReady = null;
 
 const ensureExamSecuritySchema = () => {
@@ -750,6 +791,7 @@ const ensureExamSecuritySchema = () => {
       ["c_exam_attendance", "violation_baseline", "integer NOT NULL DEFAULT 0"],
       ["c_exam_attendance", "away_started_at", "timestamptz"],
       ["c_exam_attendance", "away_counted", "boolean NOT NULL DEFAULT false"],
+      ["c_exam_attendance", "away_reason", "varchar(32)"],
     ];
 
     // ALTER TABLE needs table ownership and an exclusive lock even when the
@@ -773,7 +815,19 @@ const ensureExamSecuritySchema = () => {
           `ALTER TABLE cbt.${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`,
         );
       } catch (error) {
-        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql): ${error.message}`;
+        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql dan 20261203_exam_violation_log.sql): ${error.message}`;
+        throw error;
+      }
+    }
+
+    const logTable = await pool.query(
+      `SELECT to_regclass('cbt.c_exam_violation_log') AS name`,
+    );
+    if (!logTable.rows[0]?.name) {
+      try {
+        await pool.query(EXAM_VIOLATION_LOG_DDL);
+      } catch (error) {
+        error.message = `Tabel cbt.c_exam_violation_log belum ada dan gagal dibuat (jalankan database/patches/20261203_exam_violation_log.sql): ${error.message}`;
         throw error;
       }
     }
@@ -864,7 +918,7 @@ const recordAwayViolationIfDue = async (db, examId, studentId) => {
         AND COALESCE(attendance.away_counted, false) = false
         AND EXTRACT(EPOCH FROM (NOW() - attendance.away_started_at))
             >= COALESCE(exam.violation_duration_seconds, $4)
-      RETURNING attendance.id
+      RETURNING attendance.id, attendance.status
     `,
     [
       examId,
@@ -874,7 +928,37 @@ const recordAwayViolationIfDue = async (db, examId, studentId) => {
     ],
   );
 
-  return updated.rowCount > 0;
+  if (updated.rowCount === 0) return false;
+
+  // Kejadian yang sedang terbuka kini dihitung. Bila siswa dikeluarkan, ia
+  // tidak akan mengirim "return" lagi, jadi kejadiannya ditutup di sini.
+  const kicked = updated.rows[0]?.status === "pelanggaran";
+  await db.query(
+    `
+      UPDATE cbt.c_exam_violation_log
+      SET counted = true,
+          ended_at = CASE WHEN $3 THEN NOW() ELSE ended_at END
+      WHERE exam_id = $1
+        AND student_id = $2
+        AND ended_at IS NULL
+    `,
+    [examId, studentId, kicked],
+  );
+
+  return true;
+};
+
+const closeOpenAwayLog = async (db, examId, studentId) => {
+  await db.query(
+    `
+      UPDATE cbt.c_exam_violation_log
+      SET ended_at = NOW()
+      WHERE exam_id = $1
+        AND student_id = $2
+        AND ended_at IS NULL
+    `,
+    [examId, studentId],
+  );
 };
 
 const clearAwayMark = async (db, examId, studentId) => {
@@ -883,6 +967,7 @@ const clearAwayMark = async (db, examId, studentId) => {
       UPDATE cbt.c_exam_attendance
       SET away_started_at = NULL,
           away_counted = false,
+          away_reason = NULL,
           updated_at = NOW()
       WHERE exam_id = $1
         AND student_id = $2
@@ -890,9 +975,14 @@ const clearAwayMark = async (db, examId, studentId) => {
     `,
     [examId, studentId],
   );
+  await closeOpenAwayLog(db, examId, studentId);
 };
 
-const markAwayStart = async (db, examId, studentId) => {
+const markAwayStart = async (db, examId, studentId, meta = {}) => {
+  const reason = normalizeViolationReason(meta.reason);
+  const platform = normalizeViolationPlatform(meta.platform);
+  const userAgent = meta.userAgent ? String(meta.userAgent).slice(0, 500) : null;
+
   await db.query(
     `
       UPDATE cbt.c_exam_attendance
@@ -902,22 +992,43 @@ const markAwayStart = async (db, examId, studentId) => {
           WHEN away_started_at IS NULL THEN false
           ELSE away_counted
         END,
+        away_reason = CASE
+          WHEN away_started_at IS NULL THEN $3
+          ELSE away_reason
+        END,
         updated_at = NOW()
       WHERE exam_id = $1
         AND student_id = $2
         AND status = 'mengerjakan'
     `,
-    [examId, studentId],
+    [examId, studentId, reason],
+  );
+
+  // Satu baris per kejadian keluar. Index unik parsial (ended_at IS NULL)
+  // menjaga "leave" ganda (visibilitychange + pagehide) tidak membuat baris baru.
+  await db.query(
+    `
+      INSERT INTO cbt.c_exam_violation_log
+        (exam_id, student_id, reason, platform, user_agent, started_at)
+      SELECT a.exam_id, a.student_id, $3, $4, $5, a.away_started_at
+      FROM cbt.c_exam_attendance a
+      WHERE a.exam_id = $1
+        AND a.student_id = $2
+        AND a.status = 'mengerjakan'
+        AND a.away_started_at IS NOT NULL
+      ON CONFLICT (exam_id, student_id) WHERE ended_at IS NULL DO NOTHING
+    `,
+    [examId, studentId, reason, platform, userAgent],
   );
 };
 
-const settleStudentAway = async (db, examId, studentId, action) => {
+const settleStudentAway = async (db, examId, studentId, action, meta = {}) => {
   await ensureExamSecuritySchema();
   const before = await readViolationState(db, examId, studentId);
   if (!before) return null;
 
   if (action === "leave") {
-    await markAwayStart(db, examId, studentId);
+    await markAwayStart(db, examId, studentId, meta);
     const afterLeave = await readViolationState(db, examId, studentId);
     return presentViolationState(afterLeave, false);
   }
@@ -2050,7 +2161,7 @@ export const recordStudentExamAway = async (
   req,
   res,
   pool,
-  { exam_id, action: rawAction } = {},
+  { exam_id, action: rawAction, reason, platform } = {},
 ) => {
   const userId = req.user.id;
   const examId = parseInt(exam_id, 10);
@@ -2097,7 +2208,11 @@ export const recordStudentExamAway = async (
     });
   }
 
-  const settled = await settleStudentAway(pool, examId, userId, action);
+  const settled = await settleStudentAway(pool, examId, userId, action, {
+    reason,
+    platform,
+    userAgent: req.headers["user-agent"],
+  });
   return res.json({
     message: settled?.recorded
       ? "Pelanggaran ujian tercatat."
@@ -2113,6 +2228,8 @@ router.post(
     recordStudentExamAway(req, res, pool, {
       exam_id: req.params.exam_id,
       action: req.body?.action,
+      reason: req.body?.reason,
+      platform: "web",
     }),
   ),
 );
@@ -2168,6 +2285,8 @@ router.post(
       `,
       [examId, userId],
     );
+    await ensureExamSecuritySchema();
+    await closeOpenAwayLog(pool, examId, userId);
 
     return res.json({ message: "Ujian selesai." });
   }),
@@ -2215,7 +2334,28 @@ router.get(
 
     const attendanceResult = await pool.query(
       `
-        WITH ${STUDENT_CLASS_CTE}
+        WITH ${STUDENT_CLASS_CTE},
+        violation_reason_counts AS (
+          SELECT student_id, reason, COUNT(*)::int AS total
+          FROM cbt.c_exam_violation_log
+          WHERE exam_id = $1 AND counted = true
+          GROUP BY student_id, reason
+        ),
+        violation_summary AS (
+          SELECT student_id, jsonb_object_agg(reason, total) AS reasons
+          FROM violation_reason_counts
+          GROUP BY student_id
+        ),
+        last_violation AS (
+          SELECT DISTINCT ON (student_id)
+            student_id,
+            reason,
+            platform,
+            to_char(started_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI:SS') AS at_time
+          FROM cbt.c_exam_violation_log
+          WHERE exam_id = $1 AND counted = true
+          ORDER BY student_id, started_at DESC
+        )
         SELECT
           sc.user_id as id,
           sc.nis,
@@ -2244,12 +2384,26 @@ router.get(
             '-'
           ) as start_at,
           COALESCE(a.status, 'belum_masuk') as status,
-          COALESCE(a.violation_count, 0) as violation_count
+          COALESCE(a.violation_count, 0) as violation_count,
+          CASE
+            WHEN a.status = 'mengerjakan' AND a.away_started_at IS NOT NULL
+              THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - a.away_started_at))))::int
+          END AS away_seconds,
+          CASE
+            WHEN a.status = 'mengerjakan' AND a.away_started_at IS NOT NULL
+              THEN COALESCE(a.away_reason, 'unknown')
+          END AS away_reason,
+          COALESCE(vs.reasons, '{}'::jsonb) AS violation_reasons,
+          lv.reason AS last_violation_reason,
+          lv.platform AS last_violation_platform,
+          lv.at_time AS last_violation_at
         FROM cbt.c_exam_class ec
         JOIN a_class c ON c.id = ec.class_id
         JOIN student_class sc ON sc.class_id = c.id
         LEFT JOIN cbt.c_exam_attendance a
           ON a.exam_id = ec.exam_id AND a.student_id = sc.user_id
+        LEFT JOIN violation_summary vs ON vs.student_id = sc.user_id
+        LEFT JOIN last_violation lv ON lv.student_id = sc.user_id
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
@@ -2264,6 +2418,75 @@ router.get(
       duration_minutes: examOwner.duration_minutes,
       token: examOwner.token || "",
     });
+  }),
+);
+
+// 2.9.0a GET Student Violation History (Teacher/Admin)
+// Semua kejadian keluar layar ujian seorang siswa, termasuk yang kembali dalam
+// masa tenggang (counted = false).
+router.get(
+  "/exam-attendance/:exam_id/student/:student_id/violations",
+  authorize("satuan", "teacher"),
+  withQuery(async (req, res, pool) => {
+    const examId = parseInt(req.params.exam_id, 10);
+    const studentId = parseInt(req.params.student_id, 10);
+    const user = req.user;
+
+    if (!Number.isInteger(examId) || !Number.isInteger(studentId)) {
+      return res.status(400).json({ message: "Parameter tidak valid" });
+    }
+
+    const examCheck = await pool.query(
+      `
+        SELECT e.id, b.teacher_id, ut.homebase_id
+        FROM cbt.c_exam e
+        JOIN cbt.c_bank b ON e.bank_id = b.id
+        LEFT JOIN u_teachers ut ON b.teacher_id = ut.user_id
+        WHERE e.id = $1
+        LIMIT 1
+      `,
+      [examId],
+    );
+
+    if (examCheck.rowCount === 0) {
+      return res.status(404).json({ message: "Ujian tidak ditemukan" });
+    }
+
+    const examOwner = examCheck.rows[0];
+    if (user.role === "teacher" && examOwner.teacher_id !== user.id) {
+      return res.status(403).json({ message: "Akses tidak diizinkan" });
+    }
+    if (user.role === "admin" && examOwner.homebase_id !== user.homebase_id) {
+      return res.status(403).json({ message: "Akses tidak diizinkan" });
+    }
+
+    await ensureExamSecuritySchema();
+
+    const logResult = await pool.query(
+      `
+        SELECT
+          id,
+          reason,
+          platform,
+          user_agent,
+          counted,
+          (ended_at IS NULL) AS is_open,
+          to_char(started_at AT TIME ZONE 'Asia/Jakarta', 'DD Mon YYYY') AS started_date,
+          to_char(started_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI:SS') AS started_time,
+          to_char(ended_at AT TIME ZONE 'Asia/Jakarta', 'HH24:MI:SS') AS ended_time,
+          GREATEST(
+            0,
+            FLOOR(EXTRACT(EPOCH FROM (COALESCE(ended_at, NOW()) - started_at)))
+          )::int AS duration_seconds
+        FROM cbt.c_exam_violation_log
+        WHERE exam_id = $1 AND student_id = $2
+        ORDER BY started_at DESC
+        LIMIT 200
+      `,
+      [examId, studentId],
+    );
+
+    return res.json({ data: logResult.rows });
   }),
 );
 
@@ -2311,6 +2534,7 @@ router.put(
             violation_baseline = COALESCE(violation_count, 0),
             away_started_at = NULL,
             away_counted = false,
+            away_reason = NULL,
             updated_at = NOW()
         WHERE exam_id = $1 AND student_id = $2
         RETURNING id
@@ -2321,6 +2545,7 @@ router.put(
     if (attendanceResult.rowCount === 0) {
       return res.status(404).json({ message: "Log ujian tidak ditemukan" });
     }
+    await closeOpenAwayLog(client, examId, studentId);
 
     const questionId = parseInt(question_id, 10);
     if (Number.isInteger(questionId)) {
@@ -2391,6 +2616,17 @@ router.delete(
       return res.status(404).json({ message: "Log ujian tidak ditemukan" });
     }
 
+    // Riwayat pelanggaran ikut dihapus agar sejalan dengan violation_count
+    // yang kembali ke 0 di sesi baru.
+    await ensureExamSecuritySchema();
+    await client.query(
+      `
+        DELETE FROM cbt.c_exam_violation_log
+        WHERE exam_id = $1 AND student_id = $2
+      `,
+      [examId, studentId],
+    );
+
     return res.json({ message: "Ujian diulang untuk siswa" });
   }),
 );
@@ -2441,6 +2677,8 @@ router.put(
     if (updateResult.rowCount === 0) {
       return res.status(404).json({ message: "Log ujian tidak ditemukan" });
     }
+    await ensureExamSecuritySchema();
+    await closeOpenAwayLog(pool, examId, studentId);
 
     return res.json({ message: "Ujian diselesaikan" });
   }),
