@@ -13,6 +13,7 @@ export const ApiExam = createApi({
     "ExamStudentAnswers",
     "ExamManualReview",
     "ExamAiGrading",
+    "ExamViolations",
   ],
   endpoints: (builder) => ({
     getExams: builder.query({
@@ -51,6 +52,14 @@ export const ApiExam = createApi({
         { type: "ExamAttendance", id: exam_id },
       ],
     }),
+    getExamStudentViolations: builder.query({
+      query: ({ exam_id, student_id }) =>
+        `/exam-attendance/${exam_id}/student/${student_id}/violations`,
+      transformResponse: (response) => response?.data || [],
+      providesTags: (result, error, { exam_id }) => [
+        { type: "ExamViolations", id: exam_id },
+      ],
+    }),
     allowExamStudent: builder.mutation({
       query: ({ exam_id, student_id, question_id }) => ({
         url: `/exam-attendance/${exam_id}/student/${student_id}/allow`,
@@ -59,6 +68,7 @@ export const ApiExam = createApi({
       }),
       invalidatesTags: (result, error, { exam_id }) => [
         { type: "ExamAttendance", id: exam_id },
+        { type: "ExamViolations", id: exam_id },
       ],
     }),
     repeatExamStudent: builder.mutation({
@@ -68,6 +78,7 @@ export const ApiExam = createApi({
       }),
       invalidatesTags: (result, error, { exam_id, student_id }) => [
         { type: "ExamAttendance", id: exam_id },
+        { type: "ExamViolations", id: exam_id },
         { type: "ExamScores", id: exam_id },
         { type: "ExamStudentAnswerReport", id: exam_id },
         { type: "ExamManualReview", id: exam_id },
@@ -285,6 +296,7 @@ export const {
   useGetStudentExamsQuery,
   useGetStudentExamQuestionsQuery,
   useGetExamAttendanceQuery,
+  useGetExamStudentViolationsQuery,
   useAllowExamStudentMutation,
   useRepeatExamStudentMutation,
   useFinishExamStudentMutation,

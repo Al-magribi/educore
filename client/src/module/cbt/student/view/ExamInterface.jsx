@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Button,
   Card,
   Col,
   Divider,
@@ -15,7 +16,13 @@ import {
   Typography,
   message,
 } from "antd";
-import { AlarmClock, BookOpenCheck, TriangleAlert, UserRound } from "lucide-react";
+import {
+  AlarmClock,
+  BookOpenCheck,
+  Maximize,
+  TriangleAlert,
+  UserRound,
+} from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useSelector } from "react-redux";
 import {
@@ -33,6 +40,25 @@ import RichContentViewer from "../../components/RichContentViewer";
 import ExamActions from "../components/ExamActions";
 import { museColors, museOnColor, museRadius, museShadow } from "../../../../config/theme";
 import { isInExamApp, postToExamApp, subscribeExamApp } from "../appBridge";
+import {
+  FULLSCREEN_CHANGE_EVENTS,
+  SURFACE_SETTLE_MS,
+  detectSurfaceIssue,
+  exitExamFullscreen,
+  isFullscreenSupported,
+  isInFullscreen,
+  requestExamFullscreen,
+} from "../examSurface";
+import { CardTitle } from "../../../../components/ui/muse";
+
+// Petunjuk kembali ke layar ujian, sesuai jenis keluar yang sedang terjadi.
+const RETURN_HINTS = {
+  hidden: "Kembali ke halaman ujian ini.",
+  fullscreen_exit: "Tekan tombol di bawah untuk kembali ke layar penuh.",
+  split:
+    "Tutup split screen atau jendela mengambang, lalu kembalikan browser ke ukuran penuh.",
+  blur: "Ketuk atau klik halaman ujian ini untuk kembali.",
+};
 
 const { Content } = Layout;
 const { Title, Text } = Typography;
@@ -177,6 +203,57 @@ const ExamInterface = () => {
   const kickedRedirectRef = useRef(false);
   const returnStartedRef = useRef(false);
 
+  // Layar penuh dipakai bila browser mendukungnya untuk elemen halaman
+  // (desktop, Android, iPad). Safari iPhone tidak mendukung → tidak diwajibkan;
+  // pindah aplikasi/tab tetap terdeteksi lewat visibilitychange dan blur.
+  const fullscreenSupported = useMemo(
+    () => !inApp && isFullscreenSupported(),
+    [inApp],
+  );
+  // Browser menolak requestFullscreen (mis. kebijakan perangkat): ujian tetap
+  // berjalan dengan deteksi lainnya, bukan mengunci siswa di gerbang.
+  const [fullscreenBlocked, setFullscreenBlocked] = useState(false);
+  const [fullscreenArmed, setFullscreenArmed] = useState(false);
+  const [surfaceIssue, setSurfaceIssue] = useState(null);
+  const fullscreenRequired = fullscreenSupported && !fullscreenBlocked;
+  const surfaceRef = useRef({ fullscreenRequired, fullscreenArmed });
+  const surfaceIssueRef = useRef(null);
+  const showFullscreenGate =
+    isCountdownReady && fullscreenRequired && !fullscreenArmed;
+
+  useEffect(() => {
+    surfaceRef.current = { fullscreenRequired, fullscreenArmed };
+  }, [fullscreenRequired, fullscreenArmed]);
+
+  useEffect(() => {
+    if (!fullscreenSupported) return undefined;
+    const onFullscreenChange = () => {
+      if (isInFullscreen()) setFullscreenArmed(true);
+    };
+    FULLSCREEN_CHANGE_EVENTS.forEach((name) =>
+      document.addEventListener(name, onFullscreenChange),
+    );
+    return () => {
+      FULLSCREEN_CHANGE_EVENTS.forEach((name) =>
+        document.removeEventListener(name, onFullscreenChange),
+      );
+      // Keluar dari halaman ujian (selesai, dikeluarkan, kembali) → lepas layar penuh.
+      exitExamFullscreen();
+    };
+  }, [fullscreenSupported]);
+
+  const handleEnterFullscreen = useCallback(async () => {
+    try {
+      await requestExamFullscreen();
+      setFullscreenArmed(true);
+    } catch {
+      setFullscreenBlocked(true);
+      message.warning(
+        "Browser menolak layar penuh. Ujian tetap berjalan, dan keluar dari halaman ujian tetap tercatat sebagai pelanggaran.",
+      );
+    }
+  }, []);
+
   useEffect(() => {
     if (!isCountdownReady) return;
     setRemainingSeconds(initialRemainingSeconds);
@@ -269,12 +346,12 @@ const ExamInterface = () => {
   useEffect(() => {
     if (!isCountdownReady || !examId) return;
 
-    const sendAway = (action) =>
-      markViolation({ exam_id: examId, action })
+    const sendAway = (action, reason) =>
+      markViolation({ exam_id: examId, action, ...(reason ? { reason } : {}) })
         .unwrap()
         .catch(() => null);
 
-    const onHide = () => {
+    const onHide = (reason) => {
       if (finishLockRef.current || awayActiveRef.current || kickedRedirectRef.current) {
         return;
       }
@@ -286,12 +363,12 @@ const ExamInterface = () => {
       setAwayRemaining(durationRef.current);
       setAwayOpen(true);
       // Di aplikasi, "leave" sudah dikirim native.
-      if (!inApp) void sendAway("leave");
+      if (!inApp) void sendAway("leave", reason);
     };
 
     // appPayload: respons "return" yang dikirim aplikasi (undefined di browser).
     const onShow = (appPayload) => {
-      if (!awayActiveRef.current) return;
+      if (!awayActiveRef.current || returnStartedRef.current) return;
       returnStartedRef.current = true;
       const elapsed = leftAtRef.current
         ? Math.floor((Date.now() - leftAtRef.current) / 1000)
@@ -331,9 +408,36 @@ const ExamInterface = () => {
       });
     };
 
-    const onVisibilityChange = () => {
-      if (document.hidden) onHide();
-      else onShow();
+    // Satu penilai untuk semua sinyal (tab tersembunyi, keluar layar penuh,
+    // split screen / jendela mengecil, fokus pindah). Sinyal harus bertahan
+    // SURFACE_SETTLE_MS sebelum dianggap keluar; masa tenggang pelanggaran
+    // tetap dihitung server.
+    let pendingIssue = null;
+    let pendingSince = 0;
+
+    const evaluateSurface = () => {
+      if (finishLockRef.current || kickedRedirectRef.current) return;
+      const issue = detectSurfaceIssue(surfaceRef.current);
+      if (surfaceIssueRef.current !== issue) {
+        surfaceIssueRef.current = issue;
+        setSurfaceIssue(issue);
+      }
+
+      if (!issue) {
+        pendingIssue = null;
+        if (awayActiveRef.current) onShow();
+        return;
+      }
+
+      if (awayActiveRef.current) return;
+      if (issue !== pendingIssue) {
+        pendingIssue = issue;
+        pendingSince = Date.now();
+      }
+      if (Date.now() - pendingSince >= (SURFACE_SETTLE_MS[issue] ?? 0)) {
+        pendingIssue = null;
+        onHide(issue);
+      }
     };
 
     const onPageHide = () => {
@@ -344,7 +448,7 @@ const ExamInterface = () => {
           credentials: "include",
           keepalive: true,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "leave" }),
+          body: JSON.stringify({ action: "leave", reason: "closed" }),
         });
       } catch {
         // abaikan jika halaman sudah tertutup
@@ -366,6 +470,7 @@ const ExamInterface = () => {
     };
 
     const timer = window.setInterval(() => {
+      if (!inApp) evaluateSurface();
       if (returnStartedRef.current) return;
       if (!awayActiveRef.current || !leftAtRef.current || expireSentRef.current) {
         return;
@@ -413,13 +518,25 @@ const ExamInterface = () => {
       };
     }
 
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const documentEvents = ["visibilitychange", ...FULLSCREEN_CHANGE_EVENTS];
+    const windowEvents = ["resize", "orientationchange", "blur", "focus"];
+    documentEvents.forEach((name) =>
+      document.addEventListener(name, evaluateSurface),
+    );
+    windowEvents.forEach((name) => window.addEventListener(name, evaluateSurface));
+    window.visualViewport?.addEventListener("resize", evaluateSurface);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("keydown", onKeyDown, true);
 
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      documentEvents.forEach((name) =>
+        document.removeEventListener(name, evaluateSurface),
+      );
+      windowEvents.forEach((name) =>
+        window.removeEventListener(name, evaluateSurface),
+      );
+      window.visualViewport?.removeEventListener("resize", evaluateSurface);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("keydown", onKeyDown, true);
     };
@@ -856,6 +973,9 @@ const ExamInterface = () => {
         maskClosable={false}
         keyboard={false}
         centered
+        // Latar tidak tembus pandang: soal tidak terbaca selama siswa di luar
+        // layar ujian, termasuk saat split screen.
+        styles={{ mask: { background: museColors.bgLayout } }}
       >
         <Flex vertical align="center" gap={8} style={{ padding: "8px 0 4px" }}>
           <Title
@@ -871,10 +991,30 @@ const ExamInterface = () => {
           <Text type="secondary">detik</Text>
           {awayPhase === "counting" ? (
             <Text style={{ textAlign: "center" }}>
-              Kembali ke tab ujian sebelum hitungan habis. Jika waktu ini
+              Kembali ke layar ujian sebelum hitungan habis. Jika waktu ini
               terlewati, pelanggaran bertambah tanpa mengeluarkan Anda dari
               ujian.
             </Text>
+          ) : null}
+          {awayPhase !== "safe" && surfaceIssue && RETURN_HINTS[surfaceIssue] ? (
+            <Alert
+              type="info"
+              showIcon
+              title={RETURN_HINTS[surfaceIssue]}
+              style={{ width: "100%" }}
+            />
+          ) : null}
+          {awayPhase !== "safe" &&
+          surfaceIssue === "fullscreen_exit" &&
+          !kickedRedirectRef.current ? (
+            <Button
+              type="primary"
+              icon={<Maximize size={16} />}
+              onClick={handleEnterFullscreen}
+              block
+            >
+              Kembali ke layar penuh
+            </Button>
           ) : null}
           {awayPhase === "safe" ? (
             <Text style={{ textAlign: "center" }}>
@@ -896,6 +1036,48 @@ const ExamInterface = () => {
             </Text>
           ) : null}
         </Flex>
+      </Modal>
+
+      <Modal
+        open={showFullscreenGate && !awayOpen}
+        title={
+          <CardTitle
+            icon={<Maximize size={16} />}
+            title="Ujian berjalan dalam layar penuh"
+            description="Soal tampil setelah layar penuh aktif."
+          />
+        }
+        footer={
+          <Button
+            type="primary"
+            icon={<Maximize size={16} />}
+            onClick={handleEnterFullscreen}
+          >
+            Masuk layar penuh
+          </Button>
+        }
+        closable={false}
+        maskClosable={false}
+        keyboard={false}
+        centered
+        styles={{ mask: { background: museColors.bgLayout } }}
+      >
+        <Space vertical size={12} style={{ width: "100%" }}>
+          <Text>
+            Selama ujian, tetap di layar penuh. Hal berikut dicatat sebagai
+            pelanggaran dan terlihat oleh pengawas:
+          </Text>
+          <ul style={{ margin: 0, paddingLeft: 20 }}>
+            <li>keluar dari layar penuh,</li>
+            <li>membuka split screen atau jendela mengambang,</li>
+            <li>pindah tab atau aplikasi lain.</li>
+          </ul>
+          <Alert
+            type="info"
+            showIcon
+            title={`Kembali dalam ${violationDurationSeconds} detik agar pelanggaran tidak bertambah. Batas toleransi: ${violationTolerance} pelanggaran.`}
+          />
+        </Space>
       </Modal>
 
       <QuestionListModal
