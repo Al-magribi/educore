@@ -120,10 +120,32 @@ CREATE TABLE cbt.c_exam_attendance (
     violation_baseline integer NOT NULL DEFAULT 0 CHECK (violation_baseline >= 0),
     away_started_at timestamptz,
     away_counted boolean NOT NULL DEFAULT false,
+    away_reason varchar(32),
     CONSTRAINT unique_exam_student UNIQUE (exam_id, student_id)
 );
 
 CREATE INDEX idx_exam_attendance_exam ON cbt.c_exam_attendance (exam_id);
+
+-- RIWAYAT PELANGGARAN UJIAN (satu baris per kejadian keluar layar ujian)
+-- reason: hidden | closed | fullscreen_exit | split | blur | unknown
+-- counted = true bila kejadian melewati masa tenggang dan menambah violation_count.
+CREATE TABLE cbt.c_exam_violation_log (
+    id bigserial PRIMARY KEY,
+    exam_id integer NOT NULL REFERENCES cbt.c_exam(id) ON DELETE CASCADE,
+    student_id integer NOT NULL REFERENCES public.u_students(user_id) ON DELETE CASCADE,
+    reason varchar(32) NOT NULL DEFAULT 'unknown',
+    platform varchar(16) NOT NULL DEFAULT 'web',
+    user_agent text,
+    started_at timestamptz NOT NULL DEFAULT NOW(),
+    ended_at timestamptz,
+    counted boolean NOT NULL DEFAULT false
+);
+
+CREATE INDEX idx_exam_violation_log_student
+    ON cbt.c_exam_violation_log (exam_id, student_id, started_at DESC);
+CREATE UNIQUE INDEX uq_exam_violation_log_open
+    ON cbt.c_exam_violation_log (exam_id, student_id)
+    WHERE ended_at IS NULL;
 CREATE INDEX idx_students_current_class ON public.u_students (current_class_id);
 
 CREATE TABLE cbt.c_answer (
