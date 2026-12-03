@@ -15,7 +15,9 @@ import {
 import { motion } from "framer-motion";
 import {
   CheckCircle2,
+  EyeOff,
   Globe,
+  History,
   Monitor,
   RefreshCcw,
   Search,
@@ -32,6 +34,11 @@ import {
 } from "../../../../../service/cbt/ApiExam";
 import { InfiniteScrollList } from "../../../../../components";
 import { museColors, museOnColor, museRadius, museShadow } from "../../../../../config/theme";
+import {
+  getViolationLabel,
+  getViolationTagColor,
+} from "../../../violationReasons";
+import ViolationHistoryDrawer from "./ViolationHistoryDrawer";
 
 const { Text, Title } = Typography;
 const MotionDiv = motion.div;
@@ -43,12 +50,24 @@ const AttendanceTable = ({
   isLoading = false,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [historyStudent, setHistoryStudent] = useState(null);
+  // Selama ada siswa yang mengerjakan, pengawas perlu melihat siswa yang keluar
+  // layar hampir seketika; di luar itu cukup diperbarui jarang.
+  const hasActiveStudent = useMemo(
+    () => data.some((item) => item.status === "mengerjakan"),
+    [data],
+  );
+  const awayStudents = useMemo(
+    () => data.filter((item) => item.awaySeconds !== null && item.awaySeconds !== undefined),
+    [data],
+  );
   const { isLoading: pollingLoading, refetch: refetchAttendance } =
     useGetExamAttendanceQuery(
       { exam_id: examId },
       {
         skip: !examId,
-        pollingInterval: 3 * 60 * 1000,
+        pollingInterval: hasActiveStudent ? 15 * 1000 : 3 * 60 * 1000,
+        skipPollingIfUnfocused: true,
       },
     );
   const [allowExamStudent, { isLoading: allowLoading }] =
@@ -230,6 +249,10 @@ const AttendanceTable = ({
     const tone = statusToneMap[normalizedStatus] || statusToneMap.belum_masuk;
     const ipText = item.ip || "-";
     const browserText = item.browser || "-";
+    const isAway = item.awaySeconds !== null && item.awaySeconds !== undefined;
+    const reasonEntries = Object.entries(item.violationReasons || {})
+      .filter(([, total]) => Number(total) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
 
     return (
       <MotionDiv
@@ -375,8 +398,28 @@ const AttendanceTable = ({
             </div>
           </div>
 
+          {isAway ? (
+            <Flex
+              align='center'
+              gap={8}
+              role='status'
+              style={{
+                padding: "10px 12px",
+                borderRadius: museRadius.item,
+                background: museColors.danger,
+                color: "#fff",
+              }}
+            >
+              <EyeOff size={14} style={{ flexShrink: 0 }} />
+              <Text style={{ color: "#fff", fontWeight: 600 }}>
+                Sedang di luar layar ujian · {getViolationLabel(item.awayReason, true)}{" "}
+                · {item.awaySeconds} dtk
+              </Text>
+            </Flex>
+          ) : null}
+
           <Flex
-            align='center'
+            vertical
             gap={8}
             style={{
               padding: "10px 12px",
@@ -385,10 +428,44 @@ const AttendanceTable = ({
               border: `1px solid ${museColors.accentSoft}`,
             }}
           >
-            <TriangleAlert size={14} color={museColors.accent} />
-            <Text style={{ color: museColors.navy }}>
-              Jumlah pelanggaran: {item.violationCount ?? 0}
-            </Text>
+            <Flex align='center' justify='space-between' gap={8}>
+              <Flex align='center' gap={8} style={{ minWidth: 0 }}>
+                <TriangleAlert size={14} color={museColors.accent} style={{ flexShrink: 0 }} />
+                <Text style={{ color: museColors.navy }}>
+                  Jumlah pelanggaran: {item.violationCount ?? 0}
+                </Text>
+              </Flex>
+              <Button
+                type='link'
+                size='small'
+                icon={<History size={14} />}
+                onClick={() => setHistoryStudent(item)}
+                disabled={normalizedStatus === "belum_masuk"}
+                aria-label={`Riwayat pelanggaran ${item.name}`}
+                style={{ paddingInline: 0 }}
+              >
+                Riwayat
+              </Button>
+            </Flex>
+            {reasonEntries.length > 0 ? (
+              <Flex wrap='wrap' gap={6}>
+                {reasonEntries.map(([reason, total]) => (
+                  <Tag
+                    key={reason}
+                    color={getViolationTagColor(reason)}
+                    style={{ margin: 0 }}
+                  >
+                    {getViolationLabel(reason, true)} ×{total}
+                  </Tag>
+                ))}
+              </Flex>
+            ) : null}
+            {item.lastViolationReason ? (
+              <Text type='secondary' style={{ fontSize: 12 }}>
+                Terakhir: {getViolationLabel(item.lastViolationReason)}
+                {item.lastViolationAt ? `, pukul ${item.lastViolationAt}` : ""}
+              </Text>
+            ) : null}
           </Flex>
 
           <Flex
@@ -458,13 +535,24 @@ const AttendanceTable = ({
                 cepat saat diperlukan.
               </Text>
             </Space>
-            <Tag
-              color='blue'
-              icon={<CheckCircle2 size={12} />}
-              style={{ margin: 0, borderRadius: 999 }}
-            >
-              Total Peserta: {data.length}
-            </Tag>
+            <Flex wrap='wrap' gap={8}>
+              {awayStudents.length > 0 ? (
+                <Tag
+                  color='red'
+                  icon={<EyeOff size={12} />}
+                  style={{ margin: 0, borderRadius: 999 }}
+                >
+                  Di luar layar ujian: {awayStudents.length}
+                </Tag>
+              ) : null}
+              <Tag
+                color='blue'
+                icon={<CheckCircle2 size={12} />}
+                style={{ margin: 0, borderRadius: 999 }}
+              >
+                Total Peserta: {data.length}
+              </Tag>
+            </Flex>
           </Flex>
 
           <div
@@ -602,6 +690,14 @@ const AttendanceTable = ({
           />
         </Space>
       </Card>
+
+      <ViolationHistoryDrawer
+        open={Boolean(historyStudent)}
+        onClose={() => setHistoryStudent(null)}
+        examId={examId}
+        student={historyStudent}
+        isMobile={isMobile}
+      />
     </MotionDiv>
   );
 };
