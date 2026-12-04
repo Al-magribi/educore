@@ -5,8 +5,15 @@ import exam from "./RouterExam.js";
 import examAi from "./RouterExamAi.js";
 import questionAi from "./RouterQuestionAi.js";
 import mobile from "./mobile/index.js";
+import { ensureOptionScoreColumn } from "./trueFalse.js";
 
 const RouterCbt = Router();
+
+// Kolom poin pernyataan Benar/Salah (c_question_options.score_point) dibaca
+// oleh hampir semua route CBT; pastikan ada sekali per proses.
+RouterCbt.use((req, res, next) => {
+  ensureOptionScoreColumn().then(() => next(), next);
+});
 
 RouterCbt.use(bank);
 RouterCbt.use(question);

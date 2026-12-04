@@ -14,6 +14,11 @@ const QuestionItem = ({ question, groupSize = 0 }) => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const isMatching = question.q_type === 6;
+  const isStatementTF =
+    question.q_type === 5 &&
+    (question.options || []).some(
+      (opt) => opt.score_point !== null && opt.score_point !== undefined,
+    );
   const hasGroup = Boolean(question.group_id && question.group_stimulus);
 
   return (
@@ -161,7 +166,7 @@ const QuestionItem = ({ question, groupSize = 0 }) => {
       ) : (
       <Flex vertical gap={isMobile ? 10 : 12} style={{ width: '100%' }}>
         {question.options?.map((opt, idx) => {
-          const isCorrect = opt.is_correct;
+          const isCorrect = !isStatementTF && opt.is_correct;
           return (
             <MotionDiv key={idx} whileHover={isMobile ? undefined : { y: -2 }} transition={{ duration: 0.18 }}>
               <Flex
@@ -189,13 +194,31 @@ const QuestionItem = ({ question, groupSize = 0 }) => {
                     fontWeight: 700,
                     flexShrink: 0,
                   }}>
-                  {question.q_type === 4 ? <Type size={14} /> : String.fromCharCode(65 + idx)}
+                  {question.q_type === 4 ? (
+                    <Type size={14} />
+                  ) : isStatementTF ? (
+                    idx + 1
+                  ) : (
+                    String.fromCharCode(65 + idx)
+                  )}
                 </Flex>
 
                 <div style={{ flex: 1, fontSize: isMobile ? 13 : 14, overflow: 'hidden', minWidth: 0 }}>
                   <RichContentViewer value={opt.content} />
                 </div>
 
+                {isStatementTF && (
+                  <Flex gap={6} wrap style={{ flexShrink: 0 }}>
+                    <Tag
+                      color={opt.is_correct ? 'success' : 'error'}
+                      style={{ borderRadius: 999, margin: 0 }}>
+                      {opt.is_correct ? 'Benar' : 'Salah'}
+                    </Tag>
+                    <Tag style={{ borderRadius: 999, margin: 0 }}>
+                      {Number(opt.score_point)} poin
+                    </Tag>
+                  </Flex>
+                )}
                 {isCorrect && (
                   <Tag
                     color="success"

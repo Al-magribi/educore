@@ -15,6 +15,7 @@ import {
 import { motion } from "framer-motion";
 import {
   CheckCircle2,
+  DatabaseZap,
   EyeOff,
   Globe,
   History,
@@ -39,6 +40,8 @@ import {
   getViolationTagColor,
 } from "../../../violationReasons";
 import ViolationHistoryDrawer from "./ViolationHistoryDrawer";
+import SignalIndicator from "../../../components/SignalIndicator";
+import { NETWORK_STALE_SECONDS } from "../../../networkQuality";
 
 const { Text, Title } = Typography;
 const MotionDiv = motion.div;
@@ -250,6 +253,26 @@ const AttendanceTable = ({
     const ipText = item.ip || "-";
     const browserText = item.browser || "-";
     const isAway = item.awaySeconds !== null && item.awaySeconds !== undefined;
+    const isWorking = normalizedStatus === "mengerjakan";
+    // Laporan sinyal yang sudah lama = koneksi siswa terputus.
+    const netStale =
+      isWorking &&
+      (item.netAgeSeconds === null || item.netAgeSeconds > NETWORK_STALE_SECONDS);
+    const netQuality = isWorking
+      ? netStale
+        ? item.netAgeSeconds === null
+          ? null
+          : "offline"
+        : item.netQuality
+      : null;
+    const netExtra =
+      isWorking && item.netAgeSeconds !== null
+        ? `diperbarui ${item.netAgeSeconds} dtk lalu`
+        : null;
+    const answeredPercent =
+      item.totalQuestions > 0
+        ? Math.min(100, Math.round((item.answeredCount / item.totalQuestions) * 100))
+        : 0;
     const reasonEntries = Object.entries(item.violationReasons || {})
       .filter(([, total]) => Number(total) > 0)
       .sort((a, b) => Number(b[1]) - Number(a[1]));
@@ -315,6 +338,60 @@ const AttendanceTable = ({
               </div>
             </Space>
           </Flex>
+
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: museRadius.item,
+              background: museColors.bgSoft,
+              border: `1px solid ${museColors.divider}`,
+            }}
+          >
+            <Flex justify='space-between' align='center' gap={8} wrap>
+              <Flex align='center' gap={6}>
+                <DatabaseZap size={14} color={museColors.muted} />
+                <Text style={{ fontSize: 12 }} type='secondary'>
+                  Jawaban tersimpan di server
+                </Text>
+              </Flex>
+              <Text strong style={{ fontSize: 13 }}>
+                {item.answeredCount}
+                {item.totalQuestions > 0 ? ` / ${item.totalQuestions} soal` : " soal"}
+              </Text>
+            </Flex>
+            <div
+              aria-hidden='true'
+              style={{
+                marginTop: 8,
+                height: 3,
+                borderRadius: 2,
+                background: museColors.divider,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  width: `${answeredPercent}%`,
+                  height: "100%",
+                  background: museColors.primary,
+                }}
+              />
+            </div>
+            {isWorking ? (
+              <Flex justify='space-between' align='center' gap={8} wrap style={{ marginTop: 10 }}>
+                <Text style={{ fontSize: 12 }} type='secondary'>
+                  Sinyal internet
+                </Text>
+                <SignalIndicator
+                  quality={netQuality}
+                  rttMs={netStale ? null : item.netRtt}
+                  extra={netExtra}
+                  showLabel
+                  size={14}
+                />
+              </Flex>
+            ) : null}
+          </div>
 
           <div
             style={{
