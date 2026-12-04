@@ -1,4 +1,5 @@
 import React, { useDeferredValue, useState } from "react";
+import { useSelector } from "react-redux";
 import { useGetStudentExamsQuery } from "../../../../service/cbt/ApiExam";
 import JoinExamModal from "./JoinExamModal";
 import {
@@ -12,13 +13,16 @@ import {
   Row,
   Skeleton,
   Tag,
+  Tooltip,
   Typography,
+  App,
 } from "antd";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
   BookOpen,
   ClipboardList,
+  Download,
   GraduationCap,
   Timer,
   UserRound,
@@ -31,6 +35,14 @@ import {
   StatCard,
 } from "../../../../components/ui/muse";
 import { museColors, museRadius } from "../../../../config/theme";
+import { downloadLocalAnswers, readLocalAnswers } from "../localAnswers";
+
+const ATTENDANCE_TAGS = {
+  mengerjakan: { color: "processing", label: "Sedang dikerjakan" },
+  selesai: { color: "success", label: "Sudah dikerjakan" },
+  pelanggaran: { color: "error", label: "Pelanggaran" },
+  izinkan: { color: "warning", label: "Diizinkan lanjut" },
+};
 
 const { Text } = Typography;
 const { useBreakpoint } = Grid;
@@ -53,6 +65,17 @@ const StudentExamList = () => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const deferredSearch = useDeferredValue(search);
+  const userId = useSelector((state) => state.auth?.user?.id);
+  const { message } = App.useApp();
+
+  const handleDownload = (exam) => {
+    const ok = downloadLocalAnswers(userId, exam.id);
+    if (ok) {
+      message.success("File jawaban berhasil diunduh");
+    } else {
+      message.error("Jawaban ujian ini tidak tersimpan di perangkat ini");
+    }
+  };
 
   const exams = data || [];
   const normalizedSearch = deferredSearch.trim().toLowerCase();
@@ -169,7 +192,14 @@ const StudentExamList = () => {
           >
             {filteredExams.length ? (
               <Row gutter={[16, 16]}>
-                {filteredExams.map((item) => (
+                {filteredExams.map((item) => {
+                  const attendanceTag = ATTENDANCE_TAGS[item.attendance_status];
+                  const localAnswers = readLocalAnswers(userId, item.id);
+                  const localCount = Object.values(localAnswers?.answers || {}).filter(
+                    (row) => row.answer !== undefined,
+                  ).length;
+                  const hasTaken = Boolean(attendanceTag) || Boolean(localAnswers);
+                  return (
                   <Col key={item.id} xs={24} md={12} xl={8}>
                     <div
                       style={{
@@ -199,6 +229,11 @@ const StudentExamList = () => {
                             <Tag color='green' style={{ margin: 0 }}>
                               Aktif
                             </Tag>
+                            {attendanceTag ? (
+                              <Tag color={attendanceTag.color} style={{ margin: 0 }}>
+                                {attendanceTag.label}
+                              </Tag>
+                            ) : null}
                           </Flex>
                         </div>
                       </Flex>
@@ -215,19 +250,40 @@ const StudentExamList = () => {
                         </MetaLine>
                       </Flex>
 
-                      <Button
-                        type='primary'
-                        block
-                        onClick={() => openJoinModal(item)}
-                        style={{ marginTop: "auto" }}
-                        aria-label={`Ikuti ujian ${item.name}`}
-                      >
-                        Ikuti Ujian
-                        <ArrowRight size={16} />
-                      </Button>
+                      <Flex vertical gap={8} style={{ marginTop: "auto" }}>
+                        {hasTaken ? (
+                          <Tooltip
+                            title={
+                              localAnswers
+                                ? `${localCount} jawaban tersimpan di perangkat ini`
+                                : "Jawaban ujian ini tidak tersimpan di perangkat ini"
+                            }
+                          >
+                            <Button
+                              block
+                              icon={<Download size={16} />}
+                              disabled={!localAnswers}
+                              onClick={() => handleDownload(item)}
+                              aria-label={`Download jawaban ujian ${item.name}`}
+                            >
+                              Download Jawaban
+                            </Button>
+                          </Tooltip>
+                        ) : null}
+                        <Button
+                          type='primary'
+                          block
+                          onClick={() => openJoinModal(item)}
+                          aria-label={`Ikuti ujian ${item.name}`}
+                        >
+                          Ikuti Ujian
+                          <ArrowRight size={16} />
+                        </Button>
+                      </Flex>
                     </div>
                   </Col>
-                ))}
+                  );
+                })}
               </Row>
             ) : (
               <Empty

@@ -13,6 +13,30 @@
   flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+/* Scrollbar tipis, hanya terlihat saat sidebar disorot */
+.muse-sider .ant-layout-sider-children:hover {
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+
+.muse-sider .ant-layout-sider-children::-webkit-scrollbar {
+  width: 4px;
+}
+
+.muse-sider .ant-layout-sider-children::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.muse-sider .ant-layout-sider-children::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.muse-sider .ant-layout-sider-children:hover::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
 }
 
 /* Kotak ikon 32x32 di setiap item menu */

@@ -68,6 +68,38 @@ const BLOOM_LEVELS = [
 
 const DEFAULT_RUBRIC_TEMPLATE_CODE = "general_essay";
 
+const hasStatementPoints = (options = []) =>
+  options.some(
+    (option) => option?.score_point !== null && option?.score_point !== undefined,
+  );
+
+// Soal Benar/Salah format lama (opsi "Benar"/"Salah", tanpa poin per opsi)
+// tetap diedit dalam format lama; guru bisa mengubahnya ke format pernyataan.
+const toLegacyTrueFalseOptions = (options = []) => {
+  const trueOption = options.find(
+    (option) => String(option?.content || "").replace(/<[^>]*>/g, "").trim().toLowerCase() === "benar",
+  );
+  const keyIsTrue = trueOption ? Boolean(trueOption.is_correct) : true;
+  return [
+    { content: "Benar", is_correct: keyIsTrue },
+    { content: "Salah", is_correct: !keyIsTrue },
+  ];
+};
+
+const toTrueFalseStatements = (options = []) =>
+  options.map((option) => ({
+    content: option.content || "",
+    is_correct: Boolean(option.is_correct),
+    score_point: Number(option.score_point) || 1,
+  }));
+
+const sumStatementPoints = (options = []) =>
+  Number(
+    options
+      .reduce((sum, option) => sum + (Number(option?.score_point) || 0), 0)
+      .toFixed(2),
+  );
+
 const createRubricItemsFromTemplate = (template) =>
   (template?.items || []).map((item, index) => ({
     template_id: template.id,
@@ -92,8 +124,10 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
 
   const [form] = Form.useForm();
   const [qType, setQType] = useState(1);
+  const [tfLegacy, setTfLegacy] = useState(false);
   const watchedScorePoint = Form.useWatch("score_point", form);
   const watchedRubric = Form.useWatch("rubric", form) || [];
+  const watchedOptions = Form.useWatch("options", form);
   const [createQuestion, { isLoading: isCreating }] =
     useCreateQuestionMutation();
   const [updateQuestion, { isLoading: isUpdating }] =
@@ -120,10 +154,7 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
           { content: "", is_correct: false },
         ];
       } else if (type === 5) {
-        defaultOptions = [
-          { content: "Benar", is_correct: true },
-          { content: "Salah", is_correct: false },
-        ];
+        defaultOptions = [{ content: "", is_correct: true, score_point: 1 }];
       } else if (type === 6) {
         defaultOptions = [{ label: "", content: "", is_correct: true }];
       } else if (type === 4) {
@@ -148,6 +179,7 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
         bloom_level: null,
       });
       setQType(type);
+      setTfLegacy(false);
     },
     [form, rubricTemplates],
   );
@@ -155,8 +187,18 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (initialData) {
+      const legacyTrueFalse =
+        initialData.q_type === 5 && !hasStatementPoints(initialData.options);
+      const initialOptions =
+        initialData.q_type !== 5
+          ? initialData.options
+          : legacyTrueFalse
+            ? toLegacyTrueFalseOptions(initialData.options)
+            : toTrueFalseStatements(initialData.options);
+      setTfLegacy(legacyTrueFalse);
       form.setFieldsValue({
         ...initialData,
+        options: initialOptions,
         rubric_template_id: initialData.rubric_template_id || null,
         rubric: normalizeExistingRubric(
           initialData.rubric,
@@ -172,6 +214,28 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
     }
   }, [initialData, form, resetToDefault, rubricTemplates]);
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Bobot soal Benar/Salah mengikuti jumlah poin pernyataan.
+  useEffect(() => {
+    if (qType !== 5 || tfLegacy || !Array.isArray(watchedOptions)) return;
+    const total = sumStatementPoints(watchedOptions);
+    if (total > 0 && Number(form.getFieldValue("score_point")) !== total) {
+      form.setFieldValue("score_point", total);
+    }
+  }, [qType, tfLegacy, watchedOptions, form]);
+
+  const handleConvertLegacyTrueFalse = () => {
+    const options = form.getFieldValue("options") || [];
+    const keyIsTrue = Boolean(options[0]?.is_correct);
+    form.setFieldValue("options", [
+      {
+        content: "",
+        is_correct: keyIsTrue,
+        score_point: Number(form.getFieldValue("score_point")) || 1,
+      },
+    ]);
+    setTfLegacy(false);
+  };
 
   const handleTypeChange = (val) => {
     resetToDefault(val);
@@ -214,6 +278,10 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
 
       const payload = {
         ...values,
+        score_point:
+          values.q_type === 5 && !tfLegacy
+            ? sumStatementPoints(values.options)
+            : values.score_point,
         bank_id: bankId,
         rubric:
           values.q_type === 3
@@ -441,7 +509,13 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
       case 4:
         return <OptionShortAnswer />;
       case 5:
-        return <OptionTrueFalse form={form} />;
+        return (
+          <OptionTrueFalse
+            form={form}
+            legacy={tfLegacy}
+            onConvert={handleConvertLegacyTrueFalse}
+          />
+        );
       case 6:
         return <OptionMatching />;
       default:
@@ -586,6 +660,7 @@ const QuestionForm = ({ initialData, bankId, onSaveSuccess, onCancel }) => {
                     style={{ width: "100%" }}
                     size='large'
                     prefix={<Sigma size={14} />}
+                    disabled={qType === 5 && !tfLegacy}
                   />
                 </Form.Item>
 

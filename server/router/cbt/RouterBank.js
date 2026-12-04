@@ -484,9 +484,10 @@ router.post(
 
     const optionsResult = await client.query(
       `
-        SELECT question_id, label, content, media_url, is_correct
+        SELECT question_id, label, content, media_url, is_correct, score_point
         FROM cbt.c_question_options
         WHERE question_id = ANY($1::int[])
+        ORDER BY id ASC
       `,
       [questionIds],
     );
@@ -536,13 +537,26 @@ router.post(
       copiedQuestionIds.set(q.id, newQuestionId);
       const options = optionsByQuestionId[q.id] || [];
 
+      // Pernyataan Benar/Salah: poin per pernyataan diskalakan agar jumlahnya
+      // tetap sama dengan bobot soal di bank gabungan.
+      const statementTotal = options.reduce(
+        (sum, opt) => sum + (Number(opt.score_point) || 0),
+        0,
+      );
+      const statementFactor =
+        statementTotal > 0 ? Number(forcedPoint) / statementTotal : 1;
+
       for (const opt of options) {
+        const optionPoint =
+          opt.score_point === null || opt.score_point === undefined
+            ? null
+            : Number((Number(opt.score_point) * statementFactor).toFixed(2));
         await client.query(
           `
-            INSERT INTO cbt.c_question_options (question_id, label, content, media_url, is_correct)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO cbt.c_question_options (question_id, label, content, media_url, is_correct, score_point)
+            VALUES ($1, $2, $3, $4, $5, $6)
           `,
-          [newQuestionId, opt.label, opt.content, opt.media_url, opt.is_correct],
+          [newQuestionId, opt.label, opt.content, opt.media_url, opt.is_correct, optionPoint],
         );
       }
     }

@@ -93,6 +93,11 @@ const QuestionContent = ({
   const isShortAnswer = question?.q_type === 4;
   const isTrueFalse = question?.q_type === 5;
   const isMatching = question?.q_type === 6;
+  const isStatementTF = isTrueFalse && question?.tf_mode === "statements";
+  const statementAnswers =
+    isStatementTF && answerValue && typeof answerValue === "object" && !Array.isArray(answerValue)
+      ? answerValue
+      : {};
   const isTextAnswer = isEssay || isShortAnswer;
   const options = useMemo(() => question?.options || [], [question?.options]);
   const questionType = getQuestionType(question?.q_type);
@@ -559,6 +564,55 @@ const QuestionContent = ({
             </div>
           </div>
         </DragDropContext>
+      ) : isStatementTF ? (
+        <Space vertical size={12} style={{ width: "100%" }}>
+          {options.map((option, idx) => {
+            const current = statementAnswers[String(option.id)];
+            return (
+              <Card
+                key={option.id || idx}
+                styles={{ body: { padding: "12px 16px" } }}
+                style={{
+                  borderRadius: museRadius.item,
+                  borderColor: "#e7eef8",
+                  background: "#fff",
+                }}
+              >
+                <Flex gap={12} align="flex-start" wrap>
+                  <Tag color="blue" style={{ minWidth: 32, textAlign: "center" }}>
+                    {idx + 1}
+                  </Tag>
+                  <div
+                    style={{
+                      color: palette.subtle,
+                      flex: "1 1 220px",
+                      minWidth: 0,
+                      overflowWrap: "anywhere",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    <RichContentViewer value={option.content} />
+                  </div>
+                  <Radio.Group
+                    optionType="button"
+                    buttonStyle="solid"
+                    value={current === undefined ? null : current}
+                    onChange={(event) =>
+                      onAnswerChange({
+                        ...statementAnswers,
+                        [String(option.id)]: event.target.value,
+                      })
+                    }
+                    aria-label={`Jawaban pernyataan ${idx + 1}`}
+                  >
+                    <Radio.Button value={true}>Benar</Radio.Button>
+                    <Radio.Button value={false}>Salah</Radio.Button>
+                  </Radio.Group>
+                </Flex>
+              </Card>
+            );
+          })}
+        </Space>
       ) : isMulti ? (
         <Checkbox.Group
           style={{ width: "100%" }}
