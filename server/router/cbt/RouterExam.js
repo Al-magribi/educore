@@ -13,6 +13,13 @@ import {
   parseSavedQuestionOrder,
   restoreQuestionOrder,
 } from "../../services/cbt/questionGroup.js";
+import {
+  hasStatementAnswer,
+  isStatementTrueFalse,
+  readStatementAnswers,
+  sanitizeStatementAnswer,
+  scoreStatementAnswer,
+} from "./trueFalse.js";
 
 const router = Router();
 
@@ -787,6 +794,10 @@ const ensureExamSecuritySchema = () => {
       ["c_exam_attendance", "away_started_at", "timestamptz"],
       ["c_exam_attendance", "away_counted", "boolean NOT NULL DEFAULT false"],
       ["c_exam_attendance", "away_reason", "varchar(32)"],
+      // Kualitas koneksi terakhir yang dilaporkan halaman ujian siswa.
+      ["c_exam_attendance", "net_rtt_ms", "integer"],
+      ["c_exam_attendance", "net_quality", "varchar(16)"],
+      ["c_exam_attendance", "net_updated_at", "timestamptz"],
     ];
 
     // ALTER TABLE needs table ownership and an exclusive lock even when the
@@ -810,7 +821,7 @@ const ensureExamSecuritySchema = () => {
           `ALTER TABLE cbt.${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`,
         );
       } catch (error) {
-        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql dan 20261203_exam_violation_log.sql): ${error.message}`;
+        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql, 20261203_exam_violation_log.sql, dan 20261204_cbt_statements_network.sql): ${error.message}`;
         throw error;
       }
     }
@@ -1058,6 +1069,8 @@ const hasAnswerForQuestion = ({ question, answerRow }) => {
   const answerValue = answerRow.answer_json;
   const hasScore = answerRow.score_obtained !== null && answerRow.score_obtained !== undefined;
 
+  if (question.q_type === 5 && hasStatementAnswer(answerValue)) return true;
+
   if (question.q_type === 1 || question.q_type === 5) {
     return Number.isInteger(extractScalarAnswerId(answerValue));
   }
@@ -1096,6 +1109,13 @@ const getQuestionAnswerStatus = ({
     answerRow?.answer_json,
     optionIdAliasMap,
   );
+
+  if (isStatementTrueFalse(question, questionOptions)) {
+    const result = scoreStatementAnswer(questionOptions, answerValue);
+    return result.maxScore > 0 && result.score >= result.maxScore
+      ? "correct"
+      : "incorrect";
+  }
 
   if (question.q_type === 1 || question.q_type === 5) {
     const correctOptions = questionOptions.filter((opt) => opt.is_correct);
@@ -1200,6 +1220,10 @@ const computeStudentScore = ({
 
     if (question.q_type === 5) {
       const questionOptions = optionsByQuestion[question.id] || [];
+      if (isStatementTrueFalse(question, questionOptions)) {
+        total += scoreStatementAnswer(questionOptions, answerValue).score;
+        return;
+      }
       const selectedOption = findOptionByAnswerValue(questionOptions, answerValue);
       const correctOptions = questionOptions.filter((opt) => opt.is_correct);
       const isCorrect = correctOptions.some((opt) => opt.id === selectedOption?.id);
@@ -1275,6 +1299,9 @@ const getQuestionScore = ({
   }
 
   if (question.q_type === 5) {
+    if (isStatementTrueFalse(question, questionOptions)) {
+      return scoreStatementAnswer(questionOptions, answerValue).score;
+    }
     const selectedOption = findOptionByAnswerValue(questionOptions, answerValue);
     const correctOptions = questionOptions.filter((opt) => opt.is_correct);
     const isCorrect = correctOptions.some((opt) => opt.id === selectedOption?.id);
@@ -1588,7 +1615,8 @@ router.get(
           s.code as subject_code,
           t.full_name as teacher_name,
           g.name as grade_name,
-          c.name as class_name
+          c.name as class_name,
+          att.status as attendance_status
         FROM cbt.c_exam e
         JOIN cbt.c_bank b ON e.bank_id = b.id
         LEFT JOIN a_subject s ON b.subject_id = s.id
@@ -1596,16 +1624,25 @@ router.get(
         LEFT JOIN a_grade g ON e.grade_id = g.id
         JOIN cbt.c_exam_class ec ON ec.exam_id = e.id
         JOIN a_class c ON ec.class_id = c.id
+        LEFT JOIN cbt.c_exam_attendance att
+          ON att.exam_id = e.id AND att.student_id = $3
         WHERE ec.class_id = $1
           AND e.is_active = true
           AND ($2::int IS NULL OR e.grade_id = $2)
           AND ($2::int IS NULL OR c.grade_id = $2)
         ORDER BY e.created_at DESC
       `,
-      [classId, gradeId],
+      [classId, gradeId, userId],
     );
 
-    res.json({ data: result.rows });
+    res.json({
+      data: result.rows.map((row) => ({
+        ...row,
+        attendance_status: row.attendance_status
+          ? normalizeAttendanceStatus(row.attendance_status)
+          : null,
+      })),
+    });
   }),
 );
 
@@ -1855,7 +1892,7 @@ router.get(
       const questionIds = questions.map((q) => q.id);
       const optionsResult = await pool.query(
         `
-          SELECT id, question_id, label, content, media_url
+          SELECT id, question_id, label, content, media_url, score_point
           FROM cbt.c_question_options
           WHERE question_id = ANY($1::int[])
           ORDER BY id ASC
@@ -1882,8 +1919,22 @@ router.get(
               content: opt.content,
             })),
           );
+        } else if (isStatementTrueFalse(question, questionOptions)) {
+          // Pernyataan Benar/Salah: siswa memilih Benar atau Salah per pernyataan.
+          question.tf_mode = "statements";
+          question.options = questionOptions.map(
+            ({ id, question_id, content, media_url, score_point }) => ({
+              id,
+              question_id,
+              content,
+              media_url,
+              score_point: Number(score_point) || 0,
+            }),
+          );
         } else {
-          question.options = questionOptions;
+          question.options = questionOptions.map(
+            ({ score_point: _unused, ...option }) => option,
+          );
         }
       });
     }
@@ -2107,6 +2158,25 @@ router.post(
       autoScore = matchScore.score;
     }
 
+    if (hasAnswer && Number(questionRow.q_type) === 5) {
+      const optionResult = await pool.query(
+        `
+          SELECT id, is_correct, score_point
+          FROM cbt.c_question_options
+          WHERE question_id = $1
+          ORDER BY id ASC
+        `,
+        [questionId],
+      );
+      if (isStatementTrueFalse(questionRow, optionResult.rows)) {
+        storedAnswer = sanitizeStatementAnswer(
+          answer,
+          optionResult.rows.map((row) => row.id),
+        );
+        autoScore = scoreStatementAnswer(optionResult.rows, storedAnswer).score;
+      }
+    }
+
     const insertFields = ["exam_id", "student_id", "question_id"];
     const insertValues = [examId, userId, questionId];
     const insertPlaceholders = ["$1", "$2", "$3"];
@@ -2227,6 +2297,38 @@ router.post(
       platform: "web",
     }),
   ),
+);
+
+// 2.7.3 POST Kualitas koneksi siswa (dikirim berkala dari halaman ujian).
+// Klien mengukur waktu bolak-balik permintaan sebelumnya; pengawas melihatnya
+// di tab Kehadiran.
+const NETWORK_QUALITIES = new Set(["kuat", "sedang", "lemah", "buruk", "offline"]);
+
+router.post(
+  "/student-exams/:exam_id/network",
+  authorize("student"),
+  withQuery(async (req, res, pool) => {
+    const examId = parseInt(req.params.exam_id, 10);
+    if (!Number.isInteger(examId)) {
+      return res.status(400).json({ message: "Exam ID tidak valid" });
+    }
+    const rawRtt = parseInt(req.body?.rtt_ms, 10);
+    const rtt = Number.isInteger(rawRtt) && rawRtt >= 0 ? Math.min(rawRtt, 600000) : null;
+    const rawQuality = String(req.body?.quality || "").trim().toLowerCase();
+    const quality = NETWORK_QUALITIES.has(rawQuality) ? rawQuality : null;
+
+    await ensureExamSecuritySchema();
+    await pool.query(
+      `
+        UPDATE cbt.c_exam_attendance
+        SET net_rtt_ms = $3, net_quality = $4, net_updated_at = NOW()
+        WHERE exam_id = $1 AND student_id = $2 AND status = 'mengerjakan'
+      `,
+      [examId, req.user.id, rtt, quality],
+    );
+
+    return res.json({ ok: true, server_time: Date.now() });
+  }),
 );
 
 // 2.8 POST Student finish exam
@@ -2353,6 +2455,14 @@ router.get(
           FROM cbt.c_exam_violation_log
           WHERE exam_id = $1 AND counted = true
           ORDER BY student_id, started_at DESC
+        ),
+        answer_counts AS (
+          SELECT sa.student_id, COUNT(*)::int AS total
+          FROM cbt.c_student_answer sa
+          WHERE sa.exam_id = $1
+            AND sa.answer_json IS NOT NULL
+            AND sa.answer_json NOT IN ('null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb)
+          GROUP BY sa.student_id
         )
         SELECT
           sc.user_id as id,
@@ -2394,7 +2504,14 @@ router.get(
           COALESCE(vs.reasons, '{}'::jsonb) AS violation_reasons,
           lv.reason AS last_violation_reason,
           lv.platform AS last_violation_platform,
-          lv.at_time AS last_violation_at
+          lv.at_time AS last_violation_at,
+          COALESCE(ac.total, 0) AS answered_count,
+          CASE WHEN a.status = 'mengerjakan' THEN a.net_quality END AS net_quality,
+          CASE WHEN a.status = 'mengerjakan' THEN a.net_rtt_ms END AS net_rtt_ms,
+          CASE
+            WHEN a.status = 'mengerjakan' AND a.net_updated_at IS NOT NULL
+              THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - a.net_updated_at))))::int
+          END AS net_age_seconds
         FROM cbt.c_exam_class ec
         JOIN a_class c ON c.id = ec.class_id
         JOIN student_class sc ON sc.class_id = c.id
@@ -2402,10 +2519,21 @@ router.get(
           ON a.exam_id = ec.exam_id AND a.student_id = sc.user_id
         LEFT JOIN violation_summary vs ON vs.student_id = sc.user_id
         LEFT JOIN last_violation lv ON lv.student_id = sc.user_id
+        LEFT JOIN answer_counts ac ON ac.student_id = sc.user_id
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
       [examId, rosterPeriodeId],
+    );
+
+    const questionCountResult = await pool.query(
+      `
+        SELECT COUNT(q.id)::int AS total
+        FROM cbt.c_exam e
+        JOIN cbt.c_question q ON q.bank_id = e.bank_id
+        WHERE e.id = $1
+      `,
+      [examId],
     );
 
     return res.json({
@@ -2415,6 +2543,7 @@ router.get(
       })),
       duration_minutes: examOwner.duration_minutes,
       token: examOwner.token || "",
+      total_questions: questionCountResult.rows[0]?.total || 0,
     });
   }),
 );
@@ -2773,7 +2902,7 @@ router.get(
     if (questionIds.length > 0) {
       const optionResult = await pool.query(
         `
-          SELECT id, question_id, label, content, is_correct
+          SELECT id, question_id, label, content, is_correct, score_point
           FROM cbt.c_question_options
           WHERE question_id = ANY($1::int[])
           ORDER BY id ASC
@@ -3160,7 +3289,7 @@ router.get(
     if (questionIds.length > 0) {
       const optionResult = await pool.query(
         `
-          SELECT id, question_id, label, content, is_correct
+          SELECT id, question_id, label, content, is_correct, score_point
           FROM cbt.c_question_options
           WHERE question_id = ANY($1::int[])
           ORDER BY id ASC
@@ -3243,6 +3372,17 @@ router.get(
       const rawLabel = stripHtml(option.label);
       const marker = rawLabel || String.fromCharCode(65 + index);
 
+      if (qType === 5 && option.score_point !== null && option.score_point !== undefined) {
+        const keyText = option.is_correct ? "Benar" : "Salah";
+        return {
+          ...option,
+          marker: String(index + 1),
+          text: content || "-",
+          html: option.content || content || "-",
+          full: `${index + 1}. ${content || "-"} (${keyText})`,
+        };
+      }
+
       if (qType === 5) {
         return {
           ...option,
@@ -3302,6 +3442,23 @@ router.get(
         };
       }
 
+      if (isStatementTrueFalse(question, questionOptions)) {
+        const keys = questionOptions.map(
+          (option) => `${option.marker}: ${option.is_correct ? "B" : "S"}`,
+        );
+        return {
+          display: keys.join(", ") || "-",
+          detail: questionOptions.map((option) => option.full).join("; ") || "-",
+          detail_html:
+            questionOptions
+              .map(
+                (option) =>
+                  `${option.marker}. ${option.html || option.text || "-"} → <b>${option.is_correct ? "Benar" : "Salah"}</b>`,
+              )
+              .join("<br/>") || "-",
+        };
+      }
+
       const correctOptions = questionOptions.filter((option) => option.is_correct);
       if (question.q_type === 4) {
         const answers = correctOptions.map((option) => option.text || "-");
@@ -3343,6 +3500,10 @@ router.get(
       );
       const maxPoints = toNumber(question.score_point);
       const isManualType = question.q_type === 3;
+      const isStatementType = isStatementTrueFalse(question, questionOptions);
+      const statementResult = isStatementType
+        ? scoreStatementAnswer(questionOptions, answerValue)
+        : null;
       const autoMatchScore =
         question.q_type === 6
           ? getMatchAutoScore({
@@ -3352,6 +3513,8 @@ router.get(
           : 0;
       const score = isManualType
         ? toNumber(answerRow?.score_obtained)
+        : isStatementType
+          ? statementResult.score
         : question.q_type === 6
           ? answerRow?.score_obtained ?? autoMatchScore
         : status === "correct"
@@ -3365,6 +3528,30 @@ router.get(
       };
 
       if (status === "unanswered") return emptyAnswer;
+
+      if (isStatementType) {
+        const answers = readStatementAnswers(answerValue);
+        const label = (value) =>
+          value === true ? "B" : value === false ? "S" : "-";
+        const parts = questionOptions.map(
+          (option) => `${option.marker}: ${label(answers.get(option.id))}`,
+        );
+        return {
+          display: parts.join(", "),
+          detail: `${statementResult.correctCount}/${statementResult.total} pernyataan benar`,
+          detail_html:
+            questionOptions
+              .map((option) => {
+                const value = answers.get(option.id);
+                const text = value === true ? "Benar" : value === false ? "Salah" : "Belum dijawab";
+                const mark = value === undefined ? "" : value === Boolean(option.is_correct) ? " ✓" : " ✗";
+                return `${option.marker}. ${option.html || option.text || "-"} → <b>${text}</b>${mark}`;
+              })
+              .join("<br/>") || "-",
+          status,
+          score,
+        };
+      }
 
       if (question.q_type === 1 || question.q_type === 5) {
         const selectedOption = findOptionByAnswerValue(questionOptions, answerValue);
@@ -3654,7 +3841,7 @@ router.get(
     if (questionIds.length > 0) {
       const optionResult = await pool.query(
         `
-          SELECT id, question_id, label, content, is_correct
+          SELECT id, question_id, label, content, is_correct, score_point
           FROM cbt.c_question_options
           WHERE question_id = ANY($1::int[])
           ORDER BY id ASC
@@ -3912,6 +4099,36 @@ router.get(
         };
       }
 
+      if (isStatementTrueFalse(question, questionOptions)) {
+        const answers = readStatementAnswers(answerValue);
+        const result = scoreStatementAnswer(questionOptions, answerValue);
+        return {
+          ...base,
+          type: "true_false_statements",
+          statements: questionOptions.map((opt, statementIndex) => {
+            const answer = answers.has(opt.id) ? answers.get(opt.id) : null;
+            return {
+              id: opt.id,
+              no: statementIndex + 1,
+              content: opt.content || "-",
+              points: Number(opt.score_point) || 0,
+              key: Boolean(opt.is_correct),
+              answer,
+              correct: answer === null ? null : answer === Boolean(opt.is_correct),
+            };
+          }),
+          rawAnswerDisplay: questionOptions
+            .map((opt, statementIndex) => {
+              const answer = answers.get(opt.id);
+              return `${statementIndex + 1}: ${answer === true ? "B" : answer === false ? "S" : "-"}`;
+            })
+            .join(", "),
+          points: result.score,
+          correct:
+            status === "correct" ? true : status === "incorrect" ? false : null,
+        };
+      }
+
       if (question.q_type === 5) {
         const selectedOption = findOptionByAnswerValue(questionOptions, answerValue);
         const correctOptions = questionOptions.filter((opt) => opt.is_correct);
@@ -4098,7 +4315,7 @@ router.get(
     const questionIds = questions.map((q) => q.id);
     const optionResult = await pool.query(
       `
-        SELECT id, question_id, label, content, is_correct
+        SELECT id, question_id, label, content, is_correct, score_point
         FROM cbt.c_question_options
         WHERE question_id = ANY($1::int[])
         ORDER BY id ASC
@@ -4358,7 +4575,7 @@ router.get(
     const questionIds = questions.map((q) => q.id);
     const optionResult = await pool.query(
       `
-        SELECT id, question_id, label, content, is_correct
+        SELECT id, question_id, label, content, is_correct, score_point
         FROM cbt.c_question_options
         WHERE question_id = ANY($1::int[])
         ORDER BY id ASC

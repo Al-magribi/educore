@@ -186,7 +186,53 @@ const normalizeQuestionOptions = (options = []) => {
         : String(option.label),
     content: normalizeRichTextField(option?.content),
     is_correct: Boolean(option?.is_correct),
+    score_point: null,
   }));
+};
+
+// Benar/Salah: tiap opsi adalah pernyataan dengan poinnya sendiri, dan bobot
+// soal = jumlah poin pernyataan.
+const prepareQuestionOptions = (qType, options, scorePoint) => {
+  const normalized = normalizeQuestionOptions(options);
+  if (Number(qType) !== 5) {
+    return { options: normalized, scorePoint: Number(scorePoint) || 1 };
+  }
+
+  // Format lama: opsi "Benar"/"Salah" tanpa poin per opsi. Tetap disimpan
+  // apa adanya supaya soal lama bisa diedit tanpa diubah formatnya.
+  const isLegacy =
+    Array.isArray(options) &&
+    options.length > 0 &&
+    options.every((option) => option?.score_point === undefined || option?.score_point === null);
+  if (isLegacy) {
+    if (normalized.filter((option) => option.is_correct).length !== 1) {
+      throw Object.assign(new Error("Pilih kunci jawaban Benar atau Salah"), {
+        statusCode: 400,
+      });
+    }
+    return { options: normalized, scorePoint: Number(scorePoint) || 1 };
+  }
+
+  const statements = normalized.map((option, index) => {
+    const points = Number(options[index]?.score_point);
+    return {
+      ...option,
+      label: null,
+      score_point: Number.isFinite(points) && points > 0 ? points : 1,
+    };
+  });
+  if (statements.length === 0) {
+    throw Object.assign(new Error("Tambahkan minimal 1 pernyataan Benar/Salah"), {
+      statusCode: 400,
+    });
+  }
+  if (statements.some((option) => !String(option.content || "").replace(/<[^>]*>/g, "").trim() && !/<img/i.test(option.content || ""))) {
+    throw Object.assign(new Error("Setiap pernyataan Benar/Salah wajib diisi"), {
+      statusCode: 400,
+    });
+  }
+  const total = statements.reduce((sum, option) => sum + option.score_point, 0);
+  return { options: statements, scorePoint: Number(total.toFixed(2)) };
 };
 
 /**
@@ -276,7 +322,7 @@ router.get(
     if (questions.length > 0) {
       const qIds = questions.map((q) => q.id);
       const sqlOptions = `
-        SELECT id, question_id, COALESCE(label, '') AS label, COALESCE(content, '') AS content, is_correct 
+        SELECT id, question_id, COALESCE(label, '') AS label, COALESCE(content, '') AS content, is_correct, score_point
         FROM cbt.c_question_options
         WHERE question_id = ANY($1::int[]) 
         ORDER BY id ASC
@@ -332,7 +378,8 @@ router.post(
       req.body;
     const normalizedBloomLevel = normalizeBloomLevel(bloom_level);
     const normalizedContent = normalizeRichTextField(content);
-    const normalizedOptions = normalizeQuestionOptions(options);
+    const prepared = prepareQuestionOptions(q_type, options, score_point);
+    const normalizedOptions = prepared.options;
     const normalizedRubric = q_type === 3 ? normalizeRubricItems(rubric) : [];
 
     // Insert Soal
@@ -345,7 +392,7 @@ router.post(
       q_type,
       normalizedBloomLevel,
       normalizedContent,
-      score_point || 1,
+      prepared.scorePoint,
     ]);
     const questionId = resQ.rows[0].id;
 
@@ -353,8 +400,8 @@ router.post(
     // Essay Uraian mungkin tidak punya opsi, tapi Essay Singkat punya (kunci jawaban)
     if (normalizedOptions.length > 0) {
       const sqlOpt = `
-        INSERT INTO cbt.c_question_options (question_id, label, content, is_correct)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO cbt.c_question_options (question_id, label, content, is_correct, score_point)
+        VALUES ($1, $2, $3, $4, $5)
       `;
       for (const opt of normalizedOptions) {
         await client.query(sqlOpt, [
@@ -362,6 +409,7 @@ router.post(
           opt.label,
           opt.content,
           opt.is_correct,
+          opt.score_point,
         ]);
       }
     }
@@ -427,13 +475,14 @@ router.put(
     } = req.body;
     const normalizedBloomLevel = normalizeBloomLevel(bloom_level);
     const normalizedContent = normalizeRichTextField(content);
-    const normalizedOptions = normalizeQuestionOptions(options);
+    const prepared = prepareQuestionOptions(q_type, options, score_point);
+    const normalizedOptions = prepared.options;
     const normalizedRubric = q_type === 3 ? normalizeRubricItems(rubric) : [];
 
     // Update Header Soal
     await client.query(
       `UPDATE cbt.c_question SET content=$1, score_point=$2, q_type=$3, bloom_level=$4 WHERE id=$5`,
-      [normalizedContent, score_point, q_type, normalizedBloomLevel, id],
+      [normalizedContent, prepared.scorePoint, q_type, normalizedBloomLevel, id],
     );
 
     // Update Opsi: Strategi paling aman & mudah adalah Delete All -> Insert New
@@ -444,11 +493,17 @@ router.put(
 
     if (normalizedOptions.length > 0) {
       const sqlOpt = `
-        INSERT INTO cbt.c_question_options (question_id, label, content, is_correct)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO cbt.c_question_options (question_id, label, content, is_correct, score_point)
+        VALUES ($1, $2, $3, $4, $5)
       `;
       for (const opt of normalizedOptions) {
-        await client.query(sqlOpt, [id, opt.label, opt.content, opt.is_correct]);
+        await client.query(sqlOpt, [
+          id,
+          opt.label,
+          opt.content,
+          opt.is_correct,
+          opt.score_point,
+        ]);
       }
     }
 
