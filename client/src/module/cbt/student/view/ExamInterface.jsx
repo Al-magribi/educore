@@ -50,6 +50,16 @@ import {
   requestExamFullscreen,
 } from "../examSurface";
 import { CardTitle } from "../../../../components/ui/muse";
+import SignalIndicator from "../../components/SignalIndicator";
+import {
+  NETWORK_PING_INTERVAL_MS,
+  qualityFromRtt,
+} from "../../networkQuality";
+import {
+  markLocalAnswerSynced,
+  markLocalExamFinished,
+  saveLocalAnswer,
+} from "../localAnswers";
 
 // Petunjuk kembali ke layar ujian, sesuai jenis keluar yang sedang terjadi.
 const RETURN_HINTS = {
@@ -269,6 +279,56 @@ const ExamInterface = () => {
     return () => clearInterval(timer);
   }, [isCountdownReady, remainingSeconds]);
 
+  // Kualitas koneksi: ukur waktu bolak-balik ke server berkala, tampilkan ke
+  // siswa, dan laporkan ke pengawas (tab Kehadiran).
+  const [network, setNetwork] = useState({ quality: null, rtt: null });
+  useEffect(() => {
+    if (!isCountdownReady || !examId) return undefined;
+    let cancelled = false;
+    let lastRtt = null;
+    let lastQuality = null;
+
+    const ping = async () => {
+      if (!navigator.onLine) {
+        if (!cancelled) setNetwork({ quality: "offline", rtt: null });
+        lastQuality = "offline";
+        lastRtt = null;
+        return;
+      }
+      const startedAt = performance.now();
+      try {
+        const response = await fetch(`/api/cbt/student-exams/${examId}/network`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rtt_ms: lastRtt, quality: lastQuality }),
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error(String(response.status));
+        const rtt = Math.round(performance.now() - startedAt);
+        lastRtt = rtt;
+        lastQuality = qualityFromRtt(rtt, true);
+        if (!cancelled) setNetwork({ quality: lastQuality, rtt });
+      } catch {
+        lastRtt = null;
+        lastQuality = "offline";
+        if (!cancelled) setNetwork({ quality: "offline", rtt: null });
+      }
+    };
+
+    void ping();
+    const timer = window.setInterval(ping, NETWORK_PING_INTERVAL_MS);
+    const onOnlineChange = () => void ping();
+    window.addEventListener("online", onOnlineChange);
+    window.addEventListener("offline", onOnlineChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", onOnlineChange);
+      window.removeEventListener("offline", onOnlineChange);
+    };
+  }, [examId, isCountdownReady]);
+
   const handleExamFinish = useCallback(
     async ({ silent = false } = {}) => {
       if (!examId || finishLockRef.current) return;
@@ -277,6 +337,7 @@ const ExamInterface = () => {
       try {
         await finishExam({ exam_id: examId }).unwrap();
         isSuccess = true;
+        markLocalExamFinished(user?.id, examId);
         if (!silent) {
           message.success("Ujian berhasil diselesaikan.");
         }
@@ -291,7 +352,7 @@ const ExamInterface = () => {
         }
       }
     },
-    [examId, finishExam, leaveExamPage],
+    [examId, finishExam, leaveExamPage, user?.id],
   );
 
   useEffect(() => {
@@ -665,9 +726,41 @@ const ExamInterface = () => {
     }
   };
 
+  const localMeta = {
+    studentId: user?.id,
+    exam: {
+      id: examInfo?.id || examId,
+      name: examName,
+      subject_name: examInfo?.subject_name || null,
+    },
+    student: {
+      id: user?.id,
+      name: user?.full_name || null,
+      nis: user?.nis || null,
+      class_name: user?.class_name || null,
+    },
+  };
+
+  const persistAnswer = (questionId, value) => {
+    saveAnswer({
+      exam_id: examId,
+      question_id: questionId,
+      answer: value,
+    })
+      .unwrap()
+      .then(() => markLocalAnswerSynced(user?.id, localMeta.exam.id, questionId))
+      .catch(() => null);
+  };
+
   const handleToggleDoubt = () => {
     if (!currentQuestion) return;
     const nextValue = !doubts[currentQuestion.id];
+    saveLocalAnswer({
+      ...localMeta,
+      question: currentQuestion,
+      number: currentIndex + 1,
+      isDoubt: nextValue,
+    });
     setDoubts((prev) => ({
       ...prev,
       [currentQuestion.id]: nextValue,
@@ -688,6 +781,12 @@ const ExamInterface = () => {
       ...prev,
       [questionId]: value,
     }));
+    saveLocalAnswer({
+      ...localMeta,
+      question: currentQuestion,
+      number: currentIndex + 1,
+      answer: value,
+    });
     if (!examId) return;
     const isTextAnswer =
       currentQuestion.q_type === 3 || currentQuestion.q_type === 4;
@@ -696,18 +795,10 @@ const ExamInterface = () => {
         clearTimeout(debounceTimersRef.current[questionId]);
       }
       debounceTimersRef.current[questionId] = setTimeout(() => {
-        saveAnswer({
-          exam_id: examId,
-          question_id: questionId,
-          answer: value,
-        });
+        persistAnswer(questionId, value);
       }, 500);
     } else {
-      saveAnswer({
-        exam_id: examId,
-        question_id: questionId,
-        answer: value,
-      });
+      persistAnswer(questionId, value);
     }
   };
 
@@ -801,6 +892,12 @@ const ExamInterface = () => {
                       >
                         Pelanggaran {strikeCount}/{violationTolerance}
                       </Tag>
+                      <SignalIndicator
+                        quality={network.quality}
+                        rttMs={network.rtt}
+                        showLabel
+                        size={14}
+                      />
                     </Space>
                   </div>
                 </Space>

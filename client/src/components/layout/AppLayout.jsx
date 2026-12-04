@@ -281,49 +281,6 @@ const AppLayout = ({ children, title, asShell = false }) => {
             style={{ borderInlineEnd: 0, background: "transparent", flex: 1 }}
           />
 
-          {!collapsed ? (
-            <div
-              style={{
-                marginTop: 24,
-                padding: 16,
-                borderRadius: 12,
-                background: `linear-gradient(135deg, ${museColors.primary}, ${museColors.navy})`,
-                color: "#fff",
-              }}
-            >
-              <Flex align='center' gap={10}>
-                <Avatar
-                  size={32}
-                  src={user?.img_url}
-                  icon={<UserOutlined />}
-                  style={{ background: museColors.accent, flexShrink: 0 }}
-                />
-                <div style={{ minWidth: 0 }}>
-                  <Text strong ellipsis style={{ color: "#fff", display: "block" }}>
-                    {user?.full_name || "User"}
-                  </Text>
-                  <Text style={{ color: "rgba(255,255,255,0.75)", fontSize: 11 }}>
-                    {roleLabel}
-                  </Text>
-                </div>
-              </Flex>
-              <Button
-                block
-                size='small'
-                icon={<LogoutOutlined />}
-                onClick={handleLogout}
-                style={{
-                  marginTop: 12,
-                  background: "#fff",
-                  color: museColors.navy,
-                  border: 0,
-                  fontWeight: 600,
-                }}
-              >
-                Keluar
-              </Button>
-            </div>
-          ) : null}
         </Sider>
       </ConfigProvider>
 

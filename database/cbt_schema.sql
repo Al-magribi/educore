@@ -88,7 +88,8 @@ CREATE TABLE cbt.c_question_options (
     label text, -- A, B, C, D
     content text,
     media_url text,
-    is_correct boolean DEFAULT false
+    is_correct boolean DEFAULT false,
+    score_point numeric(6,2) -- poin per pernyataan soal Benar/Salah; NULL untuk tipe lain
 );
 
 CREATE INDEX idx_c_question_options_question
@@ -121,6 +122,9 @@ CREATE TABLE cbt.c_exam_attendance (
     away_started_at timestamptz,
     away_counted boolean NOT NULL DEFAULT false,
     away_reason varchar(32),
+    net_rtt_ms integer, -- waktu bolak-balik koneksi siswa terakhir (ms)
+    net_quality varchar(16), -- kuat | sedang | lemah | buruk | offline
+    net_updated_at timestamptz,
     CONSTRAINT unique_exam_student UNIQUE (exam_id, student_id)
 );
 

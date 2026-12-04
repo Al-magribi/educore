@@ -162,7 +162,7 @@ Sudah diterapkan untuk semua module. Theme shell: `museShellTheme`; CSS item men
 
 - **Sidebar**: lebar `250px` (`museLayout.siderWidth`), latar `#fafafa` menyatu dengan halaman, sticky. Default **terbuka** di ≥992px; tombol di header bisa mengecilkannya jadi rail ikon `80px`. Di bawah 992px jadi drawer dengan overlay navy transparan, tertutup otomatis setelah klik menu.
   - Ikon menu dibungkus otomatis jadi `.muse-menu-icon` oleh `enhanceMenuItems`; file `menus/*.jsx` cukup memberi `icon` biasa.
-  - Di bawah menu ada kartu user (gradien indigo ke navy) dengan tombol Keluar.
+  - Tidak ada kartu user di bawah menu; profil & tombol Keluar ada di dropdown avatar header. Scrollbar sidebar tipis (4px) dan hanya tampak saat disorot.
   - Brand: logo tinggi `30px` + nama aplikasi `font-weight: 600`, lalu `<hr>` 1px `#f5f5f5` margin `18px 0`.
   - Item menu: padding `10px 16px`, radius `8px`, teks `#141414`.
   - Ikon item: kotak `32×32`, latar putih, radius `6px`, `shadowIcon`, jarak kanan `11px`.

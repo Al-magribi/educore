@@ -983,7 +983,8 @@ const buildAnswerKeyHtml = (question, preparedOptions) => {
     (_, index) => question.options?.[index]?.is_correct,
   );
 
-  if (!correctOptions.length) {
+  // Benar/Salah: semua pernyataan bisa berkunci "Salah", jadi tidak butuh opsi benar.
+  if (!correctOptions.length && question.q_type !== 5) {
     return `<p class="answer-key"><strong>Kunci Jawaban:</strong> Tidak tersedia</p>`;
   }
 
