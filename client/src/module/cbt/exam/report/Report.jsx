@@ -97,6 +97,17 @@ const Report = ({ exam_id, exam_name, token }) => {
       violationReasons: item.violation_reasons || {},
       lastViolationReason: item.last_violation_reason || null,
       lastViolationAt: item.last_violation_at || null,
+      answeredCount: Number(item.answered_count) || 0,
+      totalQuestions: Number(attendanceResponse?.total_questions) || 0,
+      netQuality: item.net_quality || null,
+      netRtt:
+        item.net_rtt_ms === null || item.net_rtt_ms === undefined
+          ? null
+          : Number(item.net_rtt_ms),
+      netAgeSeconds:
+        item.net_age_seconds === null || item.net_age_seconds === undefined
+          ? null
+          : Number(item.net_age_seconds),
     }));
   }, [attendanceResponse]);
 

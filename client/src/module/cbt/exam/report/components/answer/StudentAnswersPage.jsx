@@ -42,6 +42,7 @@ const TYPE_LABELS = {
   short: "Jawaban Singkat",
   essay: "Uraian",
   true_false: "Benar / Salah",
+  true_false_statements: "Benar / Salah",
   match: "Mencocokkan",
 };
 
@@ -382,6 +383,63 @@ const AnswerCard = ({ item, onPointChange, maxAllow, saveState, isMobile }) => {
             {renderStudentOptions()}
           </div>
           {renderAnswerSummary("Jawaban Benar", correctValues, "blue")}
+        </Space>
+      )}
+
+      {normalizedType === "true_false_statements" && (
+        <Space vertical size={8} style={{ width: "100%" }}>
+          <Text type='secondary'>
+            Jawaban Siswa · Poin {Number(item.points || 0)}/{item.maxPoints}
+          </Text>
+          {(item.statements || []).map((statement) => {
+            const answerText =
+              statement.answer === true
+                ? "Benar"
+                : statement.answer === false
+                  ? "Salah"
+                  : "Belum dijawab";
+            return (
+              <Card
+                key={statement.id}
+                size='small'
+                style={{
+                  borderRadius: museRadius.item,
+                  background: museColors.bgSoft,
+                  borderColor:
+                    statement.correct === true
+                      ? museColors.success
+                      : statement.correct === false
+                        ? museColors.danger
+                        : museColors.divider,
+                }}
+              >
+                <Flex gap={10} align='flex-start' wrap>
+                  <Tag style={{ margin: 0 }}>{statement.no}</Tag>
+                  <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+                    {renderHtmlBlock(statement.content)}
+                  </div>
+                  <Flex gap={6} wrap>
+                    <Tag
+                      color={
+                        statement.correct === true
+                          ? "success"
+                          : statement.correct === false
+                            ? "error"
+                            : "default"
+                      }
+                      style={{ margin: 0 }}
+                    >
+                      Siswa: {answerText}
+                    </Tag>
+                    <Tag color='blue' style={{ margin: 0 }}>
+                      Kunci: {statement.key ? "Benar" : "Salah"}
+                    </Tag>
+                    <Tag style={{ margin: 0 }}>{statement.points} poin</Tag>
+                  </Flex>
+                </Flex>
+              </Card>
+            );
+          })}
         </Space>
       )}
 
@@ -751,7 +809,8 @@ const StudentAnswersPage = () => {
       if (
         item.type === "short" ||
         item.type === "essay" ||
-        item.type === "match"
+        item.type === "match" ||
+        item.type === "true_false_statements"
       ) {
         return acc + (Number(item.points) || 0);
       }
@@ -904,7 +963,8 @@ const StudentAnswersPage = () => {
       if (
         item.type === "short" ||
         item.type === "essay" ||
-        item.type === "match"
+        item.type === "match" ||
+        item.type === "true_false_statements"
       ) {
         return acc + (Number(item.points) || 0);
       }
