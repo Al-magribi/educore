@@ -143,6 +143,7 @@ const StudentPage = ({ screens }) => {
 
       if (editingItem) {
         const payload = {
+          username: `${values.username || ''}`.trim(),
           full_name: values.full_name,
           nis: values.nis,
           nisn: values.nisn,
@@ -272,7 +273,7 @@ const StudentPage = ({ screens }) => {
               {text}
             </Text>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              NIS {record.username || '-'} · RFID {record.rfid_no || '-'}
+              @{record.username || '-'} · RFID {record.rfid_no || '-'}
             </Text>
           </div>
         </Flex>
