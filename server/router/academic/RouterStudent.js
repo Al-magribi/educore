@@ -294,6 +294,44 @@ router.put(
       req.body;
     const homebaseId = req.user.homebase_id;
 
+    // Admin satuan hanya boleh mengubah siswa di satuannya sendiri.
+    const ownership = await client.query(
+      `SELECT u.username
+       FROM u_students s
+       JOIN u_users u ON u.id = s.user_id
+       WHERE s.user_id = $1 AND s.homebase_id = $2`,
+      [id, homebaseId],
+    );
+    if (ownership.rowCount === 0) {
+      return res.status(404).json({ message: "Siswa tidak ditemukan di satuan ini." });
+    }
+
+    // Username (login siswa) bisa diubah admin satuan; harus unik.
+    if (req.body?.username !== undefined) {
+      const username = String(req.body.username || "").trim();
+      if (!username) {
+        return res.status(400).json({ message: "Username wajib diisi." });
+      }
+      if (/\s/.test(username)) {
+        return res
+          .status(400)
+          .json({ message: "Username tidak boleh mengandung spasi." });
+      }
+      if (username !== ownership.rows[0].username) {
+        const taken = await client.query(
+          `SELECT id FROM u_users WHERE username = $1 AND id <> $2 LIMIT 1`,
+          [username, id],
+        );
+        if (taken.rowCount > 0) {
+          return res.status(400).json({ message: "Username sudah digunakan." });
+        }
+        await client.query(`UPDATE u_users SET username = $1 WHERE id = $2`, [
+          username,
+          id,
+        ]);
+      }
+    }
+
     // 1. Ambil Periode Aktif untuk update enrollment
     const activePeriodeId = await getActivePeriode(client, homebaseId);
 
