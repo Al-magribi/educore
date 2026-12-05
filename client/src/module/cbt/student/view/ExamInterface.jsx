@@ -9,9 +9,11 @@ import {
   Grid,
   Layout,
   Modal,
+  Progress,
   Row,
   Skeleton,
   Space,
+  Steps,
   Tag,
   Typography,
   message,
@@ -19,6 +21,8 @@ import {
 import {
   AlarmClock,
   BookOpenCheck,
+  CloudUpload,
+  Download,
   Maximize,
   TriangleAlert,
   UserRound,
@@ -56,10 +60,26 @@ import {
   qualityFromRtt,
 } from "../../networkQuality";
 import {
+  downloadLocalAnswers,
+  hasAnswerValue,
+  isSameAnswer,
+  listLocalAnswers,
   markLocalAnswerSynced,
   markLocalExamFinished,
   saveLocalAnswer,
 } from "../localAnswers";
+
+// Jawaban yang belum sampai ke server dicoba kirim ulang tiap selang ini.
+const ANSWER_RETRY_INTERVAL_MS = 8000;
+// Jeda sebelum mengulang penyelesaian otomatis (waktu habis) yang gagal.
+const AUTO_FINISH_RETRY_MS = 5000;
+
+const FINISH_STEPS = [
+  "Memeriksa jawaban di server",
+  "Mengirim jawaban dari perangkat",
+  "Memeriksa ulang jawaban",
+  "Menyelesaikan ujian",
+];
 
 // Petunjuk kembali ke layar ujian, sesuai jenis keluar yang sedang terjadi.
 const RETURN_HINTS = {
@@ -104,7 +124,8 @@ const ExamInterface = () => {
     isError: isExamError,
     error: examError,
   } = useGetStudentExamQuestionsQuery({ exam_id: examId }, { skip: !examId });
-  const { data: savedAnswers } = useGetStudentExamAnswersQuery(
+  const { data: savedAnswers, refetch: refetchSavedAnswers } =
+    useGetStudentExamAnswersQuery(
     { exam_id: examId },
     { skip: !examId },
   );
@@ -328,48 +349,6 @@ const ExamInterface = () => {
       window.removeEventListener("offline", onOnlineChange);
     };
   }, [examId, isCountdownReady]);
-
-  const handleExamFinish = useCallback(
-    async ({ silent = false } = {}) => {
-      if (!examId || finishLockRef.current) return;
-      finishLockRef.current = true;
-      let isSuccess = false;
-      try {
-        await finishExam({ exam_id: examId }).unwrap();
-        isSuccess = true;
-        markLocalExamFinished(user?.id, examId);
-        if (!silent) {
-          message.success("Ujian berhasil diselesaikan.");
-        }
-        leaveExamPage({ type: "exam:finished" });
-      } catch (error) {
-        if (!silent) {
-          message.error(error?.data?.message || "Gagal menyelesaikan ujian.");
-        }
-      } finally {
-        if (!isSuccess) {
-          finishLockRef.current = false;
-        }
-      }
-    },
-    [examId, finishExam, leaveExamPage, user?.id],
-  );
-
-  useEffect(() => {
-    if (!isCountdownReady) return;
-    if (remainingSeconds !== 0 || isAutoFinishing) return;
-    if (!examId) return;
-    setIsAutoFinishing(true);
-    handleExamFinish({ silent: true }).finally(() => {
-      setIsAutoFinishing(false);
-    });
-  }, [
-    isCountdownReady,
-    remainingSeconds,
-    isAutoFinishing,
-    examId,
-    handleExamFinish,
-  ]);
 
   useEffect(() => {
     durationRef.current = violationDurationSeconds;
@@ -629,6 +608,101 @@ const ExamInterface = () => {
     setAwayPhase("counting");
   }, [examId]);
 
+  // ---------------------------------------------------------------------
+  // Penyimpanan jawaban ke server.
+  // Setiap jawaban juga disalin ke localStorage (synced=false) sebelum
+  // dikirim. Pengiriman per soal berurutan (respons lama tidak menimpa
+  // jawaban baru), dan jawaban yang gagal terkirim dicoba ulang berkala
+  // dari salinan lokal, sehingga tampilan "terjawab" selalu berujung
+  // tersimpan di database selama koneksi pulih.
+  // ---------------------------------------------------------------------
+  const answersRef = useRef({});
+  const syncQueueRef = useRef({});
+  const syncStoppedRef = useRef(false);
+  const [unsyncedCount, setUnsyncedCount] = useState(0);
+  const studentId = user?.id;
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+
+  const refreshUnsyncedCount = useCallback(() => {
+    setUnsyncedCount(
+      listLocalAnswers(studentId, examId).filter((row) => !row.synced).length,
+    );
+  }, [studentId, examId]);
+
+  const sendAnswerNow = useCallback(
+    async (questionId, value) => {
+      await saveAnswer({
+        exam_id: examId,
+        question_id: questionId,
+        answer: value,
+      }).unwrap();
+      markLocalAnswerSynced(studentId, examId, questionId, value);
+    },
+    [examId, saveAnswer, studentId],
+  );
+
+  const queueAnswerSync = useCallback(
+    (questionId, value) => {
+      if (!examId || syncStoppedRef.current) return Promise.resolve(false);
+      const queue = syncQueueRef.current;
+      const entry = queue[questionId] || (queue[questionId] = {});
+      entry.pending = { value };
+      if (entry.running) return entry.running;
+      entry.running = (async () => {
+        let ok = true;
+        while (entry.pending) {
+          const next = entry.pending.value;
+          entry.pending = null;
+          try {
+            await sendAnswerNow(questionId, next);
+            ok = true;
+          } catch (error) {
+            ok = false;
+            // 403: status ujian tidak lagi "mengerjakan" (selesai, dikeluarkan,
+            // izin). Berhenti mencoba; salinan lokal tetap ada.
+            if (error?.status === 403) syncStoppedRef.current = true;
+            break;
+          }
+        }
+        entry.running = null;
+        refreshUnsyncedCount();
+        return ok;
+      })();
+      return entry.running;
+    },
+    [examId, refreshUnsyncedCount, sendAnswerNow],
+  );
+
+  const retryUnsyncedAnswers = useCallback(() => {
+    if (!examId || syncStoppedRef.current || finishLockRef.current) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    listLocalAnswers(studentId, examId)
+      .filter((row) => !row.synced)
+      .forEach((row) => {
+        if (!syncQueueRef.current[row.question_id]?.running) {
+          void queueAnswerSync(row.question_id, row.answer);
+        }
+      });
+  }, [examId, queueAnswerSync, studentId]);
+
+  useEffect(() => {
+    syncStoppedRef.current = false;
+    syncQueueRef.current = {};
+  }, [examId]);
+
+  useEffect(() => {
+    if (!isCountdownReady) return undefined;
+    const timer = window.setInterval(retryUnsyncedAnswers, ANSWER_RETRY_INTERVAL_MS);
+    window.addEventListener("online", retryUnsyncedAnswers);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", retryUnsyncedAnswers);
+    };
+  }, [isCountdownReady, retryUnsyncedAnswers]);
+
   useEffect(() => {
     if (!Array.isArray(savedAnswers) || hasHydratedRef.current) return;
     const nextAnswers = {};
@@ -641,27 +715,44 @@ const ExamInterface = () => {
         nextDoubts[row.question_id] = true;
       }
     });
+    // Jawaban yang dipilih di perangkat ini tetapi belum sampai ke server
+    // (mis. koneksi putus lalu halaman dimuat ulang) lebih baru dari data
+    // server: tampilkan dan kirim ulang.
+    const pendingLocal = listLocalAnswers(studentId, examId).filter(
+      (row) => !row.synced,
+    );
+    pendingLocal.forEach((row) => {
+      nextAnswers[row.question_id] = row.answer;
+    });
     setAnswers(nextAnswers);
     setDoubts(nextDoubts);
     hasHydratedRef.current = true;
-  }, [savedAnswers]);
+    refreshUnsyncedCount();
+    pendingLocal.forEach((row) => void queueAnswerSync(row.question_id, row.answer));
+  }, [savedAnswers, studentId, examId, queueAnswerSync, refreshUnsyncedCount]);
 
-  useEffect(
-    () => () => {
-      Object.values(debounceTimersRef.current).forEach((timerId) =>
-        clearTimeout(timerId),
-      );
-    },
-    [],
-  );
+  // Jawaban isian/uraian dikirim setelah siswa berhenti mengetik. Yang masih
+  // menunggu dikirim segera saat ujian diselesaikan atau halaman ditutup,
+  // bukan dibuang.
+  const flushDebouncedAnswers = useCallback(() => {
+    const timers = debounceTimersRef.current;
+    debounceTimersRef.current = {};
+    return Object.entries(timers).map(([questionId, entry]) => {
+      clearTimeout(entry.timer);
+      return queueAnswerSync(Number(questionId) || questionId, entry.value);
+    });
+  }, [queueAnswerSync]);
+
+  const flushRef = useRef(flushDebouncedAnswers);
+  useEffect(() => {
+    flushRef.current = flushDebouncedAnswers;
+  }, [flushDebouncedAnswers]);
+  useEffect(() => () => void flushRef.current(), []);
 
   const getStatusForQuestion = useCallback(
     (questionId) => {
       if (doubts[questionId]) return "ragu";
-      const answer = answers[questionId];
-      if (Array.isArray(answer) ? answer.length > 0 : answer) {
-        return "terjawab";
-      }
+      if (hasAnswerValue(answers[questionId])) return "terjawab";
       return "belum";
     },
     [answers, doubts],
@@ -741,16 +832,6 @@ const ExamInterface = () => {
     },
   };
 
-  const persistAnswer = (questionId, value) => {
-    saveAnswer({
-      exam_id: examId,
-      question_id: questionId,
-      answer: value,
-    })
-      .unwrap()
-      .then(() => markLocalAnswerSynced(user?.id, localMeta.exam.id, questionId))
-      .catch(() => null);
-  };
 
   const handleToggleDoubt = () => {
     if (!currentQuestion) return;
@@ -788,19 +869,149 @@ const ExamInterface = () => {
       answer: value,
     });
     if (!examId) return;
-    const isTextAnswer =
-      currentQuestion.q_type === 3 || currentQuestion.q_type === 4;
+    const isTextAnswer = [3, 4].includes(Number(currentQuestion.q_type));
     if (isTextAnswer) {
-      if (debounceTimersRef.current[questionId]) {
-        clearTimeout(debounceTimersRef.current[questionId]);
-      }
-      debounceTimersRef.current[questionId] = setTimeout(() => {
-        persistAnswer(questionId, value);
-      }, 500);
+      const pending = debounceTimersRef.current[questionId];
+      if (pending) clearTimeout(pending.timer);
+      debounceTimersRef.current[questionId] = {
+        value,
+        timer: setTimeout(() => {
+          delete debounceTimersRef.current[questionId];
+          void queueAnswerSync(questionId, value);
+        }, 500),
+      };
     } else {
-      persistAnswer(questionId, value);
+      void queueAnswerSync(questionId, value);
     }
   };
+
+  // ---------------------------------------------------------------------
+  // Selesaikan ujian: pastikan semua jawaban di perangkat sudah ada di
+  // database sebelum status ujian ditutup. Prosesnya tampil ke siswa.
+  // ---------------------------------------------------------------------
+  const [finishFlow, setFinishFlow] = useState(null);
+
+  const runFinish = useCallback(
+    async ({ auto = false, force = false } = {}) => {
+      if (!examId || finishLockRef.current) return;
+      finishLockRef.current = true;
+      const questionIds = new Set(questions.map((question) => String(question.id)));
+      const base = { auto, step: 0, sent: 0, total: 0, missing: 0, error: null };
+      setFinishFlow(base);
+
+      try {
+        // 1. Kirim yang masih tertunda, lalu baca jawaban di server.
+        await Promise.allSettled([
+          ...flushDebouncedAnswers(),
+          ...Object.values(syncQueueRef.current)
+            .map((entry) => entry.running)
+            .filter(Boolean),
+        ]);
+        const serverRows = (await refetchSavedAnswers().unwrap()) || [];
+        const serverMap = new Map(
+          serverRows.map((row) => [String(row.question_id), row.answer_json]),
+        );
+
+        // Jawaban di perangkat: salinan localStorage, lalu jawaban di layar
+        // (paling baru; juga menutup kasus penyimpanan lokal gagal).
+        const deviceAnswers = new Map();
+        listLocalAnswers(studentId, examId).forEach((row) => {
+          deviceAnswers.set(String(row.question_id), row.answer);
+        });
+        Object.entries(answersRef.current).forEach(([questionId, value]) => {
+          if (hasAnswerValue(value)) deviceAnswers.set(String(questionId), value);
+        });
+
+        const toSend = [...deviceAnswers.entries()].filter(
+          ([questionId, value]) =>
+            questionIds.has(questionId) &&
+            (!hasAnswerValue(serverMap.get(questionId)) ||
+              !isSameAnswer(serverMap.get(questionId), value)),
+        );
+
+        // 2. Kirim jawaban yang belum ada / berbeda di server.
+        setFinishFlow({ ...base, step: 1, total: toSend.length });
+        let sent = 0;
+        for (const [questionId, value] of toSend) {
+          try {
+            await sendAnswerNow(Number(questionId), value);
+          } catch {
+            // dihitung ulang di langkah verifikasi
+          }
+          sent += 1;
+          setFinishFlow({ ...base, step: 1, total: toSend.length, sent });
+        }
+
+        // 3. Periksa ulang: setiap jawaban di perangkat harus ada di server.
+        setFinishFlow({ ...base, step: 2, total: toSend.length, sent });
+        const verifyRows = toSend.length
+          ? (await refetchSavedAnswers().unwrap()) || []
+          : serverRows;
+        const verified = new Set(
+          verifyRows
+            .filter((row) => hasAnswerValue(row.answer_json))
+            .map((row) => String(row.question_id)),
+        );
+        const missing = [...deviceAnswers.keys()].filter(
+          (questionId) => questionIds.has(questionId) && !verified.has(questionId),
+        ).length;
+
+        if (missing > 0 && !auto && !force) {
+          setFinishFlow({
+            ...base,
+            step: 2,
+            total: toSend.length,
+            sent,
+            missing,
+            error: `${missing} jawaban belum tersimpan di server. Periksa koneksi internet lalu coba lagi.`,
+          });
+          finishLockRef.current = false;
+          refreshUnsyncedCount();
+          return;
+        }
+
+        // 4. Tutup ujian.
+        setFinishFlow({ ...base, step: 3, total: toSend.length, sent, missing });
+        await finishExam({ exam_id: examId }).unwrap();
+        markLocalExamFinished(studentId, examId);
+        setFinishFlow({ ...base, step: 4, total: toSend.length, sent, missing });
+        message.success("Ujian berhasil diselesaikan.");
+        window.setTimeout(() => leaveExamPage({ type: "exam:finished" }), 900);
+      } catch (error) {
+        finishLockRef.current = false;
+        setFinishFlow((prev) => ({
+          ...(prev || base),
+          error:
+            error?.data?.message ||
+            "Gagal terhubung ke server. Periksa koneksi internet lalu coba lagi.",
+        }));
+      }
+    },
+    [
+      examId,
+      finishExam,
+      flushDebouncedAnswers,
+      leaveExamPage,
+      questions,
+      refetchSavedAnswers,
+      refreshUnsyncedCount,
+      sendAnswerNow,
+      studentId,
+    ],
+  );
+
+  // Waktu habis: jalankan proses yang sama tanpa konfirmasi; ujian tetap
+  // ditutup walau sebagian jawaban gagal terkirim.
+  useEffect(() => {
+    if (!isCountdownReady) return;
+    if (remainingSeconds !== 0 || isAutoFinishing) return;
+    if (!examId) return;
+    setIsAutoFinishing(true);
+    // Jeda sebelum mencoba lagi bila gagal (mis. koneksi putus).
+    runFinish({ auto: true }).finally(() => {
+      window.setTimeout(() => setIsAutoFinishing(false), AUTO_FINISH_RETRY_MS);
+    });
+  }, [isCountdownReady, remainingSeconds, isAutoFinishing, examId, runFinish]);
 
   return (
     <Layout
@@ -883,7 +1094,8 @@ const ExamInterface = () => {
                       {user?.full_name || "-"}
                     </Title>
                     <Space size={8} wrap>
-                      <Tag color="blue">{user?.nis || "-"}</Tag>
+                      <Tag color="geekblue">@{user?.username || "-"}</Tag>
+                      {user?.nis ? <Tag color="blue">NIS {user.nis}</Tag> : null}
                       <Tag color="green">{user?.class_name || "-"}</Tag>
                       <Tag color="cyan">Mengerjakan</Tag>
                       <Tag
@@ -898,6 +1110,11 @@ const ExamInterface = () => {
                         showLabel
                         size={14}
                       />
+                      {unsyncedCount > 0 ? (
+                        <Tag color="orange" icon={<CloudUpload size={12} />}>
+                          {unsyncedCount} jawaban belum tersimpan, dicoba ulang
+                        </Tag>
+                      ) : null}
                     </Space>
                   </div>
                 </Space>
@@ -1046,7 +1263,7 @@ const ExamInterface = () => {
                       canNext={canNext}
                       isDoubt={isCurrentDoubt}
                       showFinish={showFinish}
-                      onFinish={() => handleExamFinish()}
+                      onFinish={() => setFinishFlow({ step: -1 })}
                     />
                   </Space>
                 )}
@@ -1175,6 +1392,107 @@ const ExamInterface = () => {
             title={`Kembali dalam ${violationDurationSeconds} detik agar pelanggaran tidak bertambah. Batas toleransi: ${violationTolerance} pelanggaran.`}
           />
         </Space>
+      </Modal>
+
+      <Modal
+        open={Boolean(finishFlow) && !awayOpen}
+        title={
+          <CardTitle
+            icon={<CloudUpload size={16} />}
+            title={finishFlow?.step === -1 ? "Selesaikan ujian?" : "Menyelesaikan ujian"}
+            description={
+              finishFlow?.auto
+                ? "Waktu habis. Jawaban Anda sedang dipastikan tersimpan."
+                : "Jawaban dipastikan tersimpan di server sebelum ujian ditutup."
+            }
+          />
+        }
+        closable={false}
+        maskClosable={false}
+        keyboard={false}
+        centered
+        footer={
+          finishFlow?.step === -1 ? (
+            <Space>
+              <Button onClick={() => setFinishFlow(null)}>Kembali ke soal</Button>
+              <Button type="primary" danger onClick={() => runFinish()}>
+                Ya, selesaikan
+              </Button>
+            </Space>
+          ) : finishFlow?.error ? (
+            <Flex gap={8} wrap justify="flex-end">
+              <Button
+                icon={<Download size={16} />}
+                onClick={() => {
+                  if (!downloadLocalAnswers(studentId, examId)) {
+                    message.error("Jawaban ujian ini tidak tersimpan di perangkat ini");
+                  }
+                }}
+              >
+                Unduh jawaban
+              </Button>
+              {!finishFlow.auto ? (
+                <Button onClick={() => setFinishFlow(null)}>Kembali ke soal</Button>
+              ) : null}
+              {finishFlow.missing > 0 && !finishFlow.auto ? (
+                <Button danger onClick={() => runFinish({ force: true })}>
+                  Tetap selesaikan
+                </Button>
+              ) : null}
+              <Button type="primary" onClick={() => runFinish({ auto: finishFlow.auto })}>
+                Coba lagi
+              </Button>
+            </Flex>
+          ) : null
+        }
+      >
+        {finishFlow?.step === -1 ? (
+          <Text>
+            Setelah diselesaikan, jawaban tidak bisa diubah lagi. Sistem akan
+            memeriksa jawaban di server dan mengirim jawaban yang tersimpan di
+            perangkat ini bila ada yang belum masuk.
+          </Text>
+        ) : finishFlow ? (
+          <Space vertical size={16} style={{ width: "100%" }}>
+            <Steps
+              orientation="vertical"
+              size="small"
+              current={Math.min(finishFlow.step, FINISH_STEPS.length - 1)}
+              status={
+                finishFlow.error
+                  ? "error"
+                  : finishFlow.step >= FINISH_STEPS.length
+                    ? "finish"
+                    : "process"
+              }
+              items={FINISH_STEPS.map((title, index) => ({
+                title,
+                content:
+                  index === 1 && finishFlow.step >= 1
+                    ? finishFlow.total > 0
+                      ? `${finishFlow.sent} dari ${finishFlow.total} jawaban dikirim`
+                      : "Semua jawaban sudah ada di server"
+                    : index === 2 && finishFlow.step > 2
+                      ? finishFlow.missing > 0
+                        ? `${finishFlow.missing} jawaban gagal tersimpan`
+                        : "Semua jawaban tersimpan"
+                      : null,
+              }))}
+            />
+            {finishFlow.step === 1 && finishFlow.total > 0 ? (
+              <Progress
+                percent={Math.round((finishFlow.sent / finishFlow.total) * 100)}
+                size="small"
+              />
+            ) : null}
+            {finishFlow.error ? (
+              <Alert type="error" showIcon title={finishFlow.error} />
+            ) : null}
+            {finishFlow.step >= FINISH_STEPS.length ? (
+              <Alert type="success" showIcon title="Ujian berhasil diselesaikan." />
+            ) : null}
+          </Space>
+        ) : null}
       </Modal>
 
       <QuestionListModal

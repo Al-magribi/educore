@@ -138,6 +138,25 @@ const StudentFormDrawer = ({
 
             {initialValues && (
               <Row gutter={16}>
+                <Col xs={24}>
+                  <Form.Item
+                    name="username"
+                    label="Username"
+                    extra="Dipakai siswa untuk login. Mengubahnya tidak mengubah password."
+                    rules={[
+                      { required: true, whitespace: true, message: "Username wajib diisi" },
+                      {
+                        pattern: /^\S+$/,
+                        message: "Username tidak boleh mengandung spasi",
+                      },
+                    ]}
+                  >
+                    <Input
+                      prefix={<ContactRound size={16} color={museColors.muted} />}
+                      placeholder="Username login siswa"
+                    />
+                  </Form.Item>
+                </Col>
                 <Col xs={24} md={12}>
                   <Form.Item
                     name="password"

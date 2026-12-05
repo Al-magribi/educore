@@ -148,10 +148,45 @@ export const saveLocalAnswer = ({
   safeWrite(key, current);
 };
 
-export const markLocalAnswerSynced = (studentId, examId, questionId) => {
+// JSON dengan kunci objek diurutkan, agar dua jawaban yang isinya sama
+// (mis. pernyataan Benar/Salah) dianggap sama walau urutan kuncinya beda.
+const stableStringify = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+};
+
+export const isSameAnswer = (a, b) => stableStringify(a) === stableStringify(b);
+
+/** Jawaban tidak kosong (dipakai untuk menentukan soal sudah dijawab). */
+export const hasAnswerValue = (value) => {
+  if (value === null || value === undefined || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  if (typeof value === "string") return value.trim() !== "";
+  return true;
+};
+
+/**
+ * Tandai jawaban sudah tersimpan di server. sentAnswer: nilai yang dikirim;
+ * bila siswa sudah mengganti jawabannya sejak itu, salinan lokal tetap
+ * "belum tersimpan" agar nilai terbaru dikirim ulang.
+ */
+export const markLocalAnswerSynced = (studentId, examId, questionId, sentAnswer) => {
   const key = storageKey(studentId, examId);
   const current = safeRead(key);
   if (!current?.answers?.[questionId]) return;
+  if (
+    sentAnswer !== undefined &&
+    !isSameAnswer(current.answers[questionId].answer, sentAnswer)
+  ) {
+    return;
+  }
   current.answers[questionId].synced = true;
   current.answers[questionId].synced_at = new Date().toISOString();
   safeWrite(key, current);
@@ -167,6 +202,12 @@ export const markLocalExamFinished = (studentId, examId) => {
 
 export const readLocalAnswers = (studentId, examId) =>
   studentId && examId ? safeRead(storageKey(studentId, examId)) : null;
+
+/** Daftar { question_id, answer, synced } dari salinan lokal yang berisi jawaban. */
+export const listLocalAnswers = (studentId, examId) =>
+  Object.values(readLocalAnswers(studentId, examId)?.answers || {}).filter(
+    (row) => row?.question_id && hasAnswerValue(row.answer),
+  );
 
 const formatDateTime = (value) => {
   if (!value) return "-";
