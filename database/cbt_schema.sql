@@ -125,6 +125,7 @@ CREATE TABLE cbt.c_exam_attendance (
     net_rtt_ms integer, -- waktu bolak-balik koneksi siswa terakhir (ms)
     net_quality varchar(16), -- kuat | sedang | lemah | buruk | offline
     net_updated_at timestamptz,
+    net_pending_answers integer, -- jawaban yang masih tertunda di perangkat siswa
     CONSTRAINT unique_exam_student UNIQUE (exam_id, student_id)
 );
 
@@ -171,10 +172,38 @@ CREATE TABLE cbt.c_student_answer (
     answer_json jsonb,
     score_obtained numeric(6,2),
     is_doubt boolean DEFAULT false,
+    client_seq bigint, -- nomor urut perubahan dari perangkat; yang lebih lama tidak menimpa
     created_at timestamptz DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT unique_student_answer UNIQUE (exam_id, student_id, question_id)
 );
+
+-- JAWABAN SUSULAN: tiba setelah waktu ujian + masa tenggang habis / ujian
+-- ditutup, atau diimpor pengawas dari file cadangan. Dinilai setelah diterima guru.
+-- source: late | import. decision: NULL | accepted | rejected | superseded.
+CREATE TABLE cbt.c_student_answer_late (
+    id bigserial PRIMARY KEY,
+    exam_id integer NOT NULL REFERENCES cbt.c_exam(id) ON DELETE CASCADE,
+    student_id integer NOT NULL REFERENCES public.u_students(user_id) ON DELETE CASCADE,
+    question_id integer NOT NULL REFERENCES cbt.c_question(id) ON DELETE CASCADE,
+    attempt_id integer,
+    answer_json jsonb,
+    score_obtained numeric(6,2),
+    client_seq bigint NOT NULL DEFAULT 0,
+    answered_at timestamptz,
+    source varchar(16) NOT NULL DEFAULT 'late',
+    received_at timestamptz NOT NULL DEFAULT NOW(),
+    decision varchar(16),
+    decided_by integer REFERENCES public.u_users(id) ON DELETE SET NULL,
+    decided_at timestamptz
+);
+
+CREATE UNIQUE INDEX uq_student_answer_late
+    ON cbt.c_student_answer_late (exam_id, student_id, question_id, client_seq);
+
+CREATE INDEX idx_student_answer_late_pending
+    ON cbt.c_student_answer_late (exam_id, student_id)
+    WHERE decision IS NULL;
 
 
 -- =========================================================

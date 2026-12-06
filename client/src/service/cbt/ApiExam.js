@@ -14,6 +14,7 @@ export const ApiExam = createApi({
     "ExamManualReview",
     "ExamAiGrading",
     "ExamViolations",
+    "ExamLateAnswers",
   ],
   endpoints: (builder) => ({
     getExams: builder.query({
@@ -94,6 +95,44 @@ export const ApiExam = createApi({
         method: "PUT",
       }),
       invalidatesTags: (result, error, { exam_id }) => [
+        { type: "ExamAttendance", id: exam_id },
+      ],
+    }),
+    getExamLateAnswers: builder.query({
+      query: ({ exam_id, student_id, all }) => ({
+        url: `/exam-attendance/${exam_id}/late-answers`,
+        params: {
+          ...(student_id ? { student_id } : {}),
+          ...(all ? { all: "1" } : {}),
+        },
+      }),
+      transformResponse: (response) => response.data || [],
+      providesTags: (result, error, { exam_id }) => [
+        { type: "ExamLateAnswers", id: exam_id },
+      ],
+    }),
+    decideExamLateAnswers: builder.mutation({
+      query: ({ exam_id, ids, decision }) => ({
+        url: `/exam-attendance/${exam_id}/late-answers/decide`,
+        method: "PUT",
+        body: { ids, decision },
+      }),
+      invalidatesTags: (result, error, { exam_id }) => [
+        { type: "ExamLateAnswers", id: exam_id },
+        { type: "ExamAttendance", id: exam_id },
+        { type: "ExamScores", id: exam_id },
+        "ExamStudentAnswers",
+        { type: "ExamStudentAnswerReport", id: exam_id },
+      ],
+    }),
+    importExamLateAnswers: builder.mutation({
+      query: ({ exam_id, student_id, backup }) => ({
+        url: `/exam-attendance/${exam_id}/student/${student_id}/late-answers/import`,
+        method: "POST",
+        body: { backup },
+      }),
+      invalidatesTags: (result, error, { exam_id }) => [
+        { type: "ExamLateAnswers", id: exam_id },
         { type: "ExamAttendance", id: exam_id },
       ],
     }),
@@ -238,10 +277,20 @@ export const ApiExam = createApi({
         body,
       }),
     }),
+    // { attempt_id, answers: [{ question_id, answer?, is_doubt?, seq, answered_at }] }
+    saveStudentExamAnswersBatch: builder.mutation({
+      query: ({ exam_id, ...body }) => ({
+        url: `/student-exams/${exam_id}/answers/batch`,
+        method: "POST",
+        body,
+      }),
+    }),
+    // Jawaban tertunda ikut dikirim; server menyimpan lalu menutup ujian.
     finishStudentExam: builder.mutation({
-      query: ({ exam_id }) => ({
+      query: ({ exam_id, ...body }) => ({
         url: `/student-exams/${exam_id}/finish`,
         method: "POST",
+        body,
       }),
       invalidatesTags: ["Exam"],
     }),
@@ -300,6 +349,9 @@ export const {
   useAllowExamStudentMutation,
   useRepeatExamStudentMutation,
   useFinishExamStudentMutation,
+  useGetExamLateAnswersQuery,
+  useDecideExamLateAnswersMutation,
+  useImportExamLateAnswersMutation,
   useGetExamScoresQuery,
   useGetExamBloomAnalysisQuery,
   useGetExamItemAnalysisQuery,
@@ -313,6 +365,7 @@ export const {
   useGetExamAiGradingLatestJobQuery,
   useGetStudentExamAnswersQuery,
   useSaveStudentExamAnswerMutation,
+  useSaveStudentExamAnswersBatchMutation,
   useEnterStudentExamMutation,
   useFinishStudentExamMutation,
   useMarkStudentExamViolationMutation,

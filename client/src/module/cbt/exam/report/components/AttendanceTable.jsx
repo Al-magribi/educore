@@ -16,9 +16,11 @@ import { motion } from "framer-motion";
 import {
   CheckCircle2,
   DatabaseZap,
+  CloudUpload,
   EyeOff,
   Globe,
   History,
+  Inbox,
   Monitor,
   RefreshCcw,
   Search,
@@ -40,6 +42,7 @@ import {
   getViolationTagColor,
 } from "../../../violationReasons";
 import ViolationHistoryDrawer from "./ViolationHistoryDrawer";
+import LateAnswersDrawer from "./LateAnswersDrawer";
 import SignalIndicator from "../../../components/SignalIndicator";
 import { NETWORK_STALE_SECONDS } from "../../../networkQuality";
 
@@ -54,6 +57,12 @@ const AttendanceTable = ({
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [historyStudent, setHistoryStudent] = useState(null);
+  // undefined = tertutup, null = semua siswa, objek = satu siswa.
+  const [lateStudent, setLateStudent] = useState(undefined);
+  const totalLateAnswers = useMemo(
+    () => data.reduce((sum, item) => sum + (Number(item.lateAnswers) || 0), 0),
+    [data],
+  );
   // Selama ada siswa yang mengerjakan, pengawas perlu melihat siswa yang keluar
   // layar hampir seketika; di luar itu cukup diperbarui jarang.
   const hasActiveStudent = useMemo(
@@ -174,7 +183,7 @@ const AttendanceTable = ({
     Modal.confirm({
       title: "Ulangi Ujian Siswa?",
       content:
-        "Log ujian dan semua jawaban siswa akan dihapus untuk ujian ini.",
+        "Log ujian, semua jawaban, dan jawaban susulan siswa akan dihapus untuk ujian ini. Jawaban sesi lama di perangkat siswa tidak akan terkirim ke sesi baru.",
       okText: "Ulangi",
       okButtonProps: { danger: true },
       cancelText: "Batal",
@@ -195,7 +204,10 @@ const AttendanceTable = ({
   const confirmFinish = (student) => {
     Modal.confirm({
       title: "Selesaikan Ujian Siswa?",
-      content: "Status ujian siswa akan diubah menjadi selesai.",
+      content:
+        student.pendingAnswers > 0
+          ? `Perangkat ${student.name} masih menyimpan ${student.pendingAnswers} jawaban yang belum terkirim (biasanya karena koneksi). Bila diselesaikan sekarang, jawaban itu masuk sebagai jawaban susulan dan perlu Anda terima manual.`
+          : "Status ujian siswa akan diubah menjadi selesai.",
       okText: "Selesaikan",
       okButtonProps: { danger: true },
       cancelText: "Batal",
@@ -377,6 +389,25 @@ const AttendanceTable = ({
                 }}
               />
             </div>
+            {isWorking && item.pendingAnswers > 0 ? (
+              <Flex align='center' gap={6} style={{ marginTop: 10 }}>
+                <CloudUpload size={14} color={museColors.accent} style={{ flexShrink: 0 }} />
+                <Text style={{ fontSize: 12, color: museColors.navy }}>
+                  {item.pendingAnswers} jawaban masih di perangkat, belum terkirim
+                </Text>
+              </Flex>
+            ) : null}
+            {item.lateAnswers > 0 ? (
+              <Button
+                type='link'
+                size='small'
+                icon={<Inbox size={14} />}
+                onClick={() => setLateStudent(item)}
+                style={{ paddingInline: 0, marginTop: 6 }}
+              >
+                {item.lateAnswers} jawaban susulan menunggu keputusan
+              </Button>
+            ) : null}
             {isWorking ? (
               <Flex justify='space-between' align='center' gap={8} wrap style={{ marginTop: 10 }}>
                 <Text style={{ fontSize: 12 }} type='secondary'>
@@ -578,6 +609,16 @@ const AttendanceTable = ({
             >
               Selesaikan
             </Button>
+            <Button
+              size='small'
+              icon={<Inbox size={14} />}
+              disabled={normalizedStatus === "belum_masuk"}
+              onClick={() => setLateStudent(item)}
+              block={isMobile}
+              aria-label={`Jawaban susulan ${item.name}`}
+            >
+              Susulan
+            </Button>
           </Flex>
         </Card>
       </MotionDiv>
@@ -613,6 +654,15 @@ const AttendanceTable = ({
               </Text>
             </Space>
             <Flex wrap='wrap' gap={8}>
+              {totalLateAnswers > 0 ? (
+                <Button
+                  size='small'
+                  icon={<Inbox size={14} />}
+                  onClick={() => setLateStudent(null)}
+                >
+                  Jawaban susulan: {totalLateAnswers}
+                </Button>
+              ) : null}
               {awayStudents.length > 0 ? (
                 <Tag
                   color='red'
@@ -767,6 +817,14 @@ const AttendanceTable = ({
           />
         </Space>
       </Card>
+
+      <LateAnswersDrawer
+        open={lateStudent !== undefined}
+        onClose={() => setLateStudent(undefined)}
+        examId={examId}
+        student={lateStudent || null}
+        isMobile={isMobile}
+      />
 
       <ViolationHistoryDrawer
         open={Boolean(historyStudent)}
