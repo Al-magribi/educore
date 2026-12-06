@@ -35,6 +35,10 @@ const app = express();
 app.use(cookieParser());
 // Isi modul ajar LMS (rich text multi-bagian) bisa jauh melebihi batas default 100kb.
 app.use("/api/lms/teaching-modules", express.json({ limit: "5mb" }));
+// CBT: jawaban tertunda dikirim sekaligus (termasuk uraian panjang), dan file
+// cadangan jawaban siswa diimpor pengawas.
+app.use("/api/cbt/student-exams", express.json({ limit: "2mb" }));
+app.use("/api/cbt/exam-attendance", express.json({ limit: "2mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(userAgent());

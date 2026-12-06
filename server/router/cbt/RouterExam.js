@@ -780,6 +780,34 @@ const EXAM_VIOLATION_LOG_DDL = `
     WHERE ended_at IS NULL;
 `;
 
+// Sama dengan database/patches/20261206_cbt_answer_sync.sql.
+// Jawaban susulan: tiba setelah waktu ujian (+ masa tenggang) habis atau
+// setelah ujian ditutup, atau diimpor pengawas dari file cadangan siswa.
+// Tidak langsung dinilai; pengawas/guru memutuskan terima atau tolak.
+const STUDENT_ANSWER_LATE_DDL = `
+  CREATE TABLE IF NOT EXISTS cbt.c_student_answer_late (
+    id bigserial PRIMARY KEY,
+    exam_id integer NOT NULL REFERENCES cbt.c_exam(id) ON DELETE CASCADE,
+    student_id integer NOT NULL REFERENCES public.u_students(user_id) ON DELETE CASCADE,
+    question_id integer NOT NULL REFERENCES cbt.c_question(id) ON DELETE CASCADE,
+    attempt_id integer,
+    answer_json jsonb,
+    score_obtained numeric(6,2),
+    client_seq bigint NOT NULL DEFAULT 0,
+    answered_at timestamptz,
+    source varchar(16) NOT NULL DEFAULT 'late',
+    received_at timestamptz NOT NULL DEFAULT NOW(),
+    decision varchar(16),
+    decided_by integer REFERENCES public.u_users(id) ON DELETE SET NULL,
+    decided_at timestamptz
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_student_answer_late
+    ON cbt.c_student_answer_late (exam_id, student_id, question_id, client_seq);
+  CREATE INDEX IF NOT EXISTS idx_student_answer_late_pending
+    ON cbt.c_student_answer_late (exam_id, student_id)
+    WHERE decision IS NULL;
+`;
+
 let examSecurityReady = null;
 
 const ensureExamSecuritySchema = () => {
@@ -798,6 +826,12 @@ const ensureExamSecuritySchema = () => {
       ["c_exam_attendance", "net_rtt_ms", "integer"],
       ["c_exam_attendance", "net_quality", "varchar(16)"],
       ["c_exam_attendance", "net_updated_at", "timestamptz"],
+      // Jumlah jawaban yang masih tertunda di perangkat siswa (dilaporkan
+      // bersama ping koneksi).
+      ["c_exam_attendance", "net_pending_answers", "integer"],
+      // Nomor urut perubahan jawaban dari perangkat: jawaban yang lebih lama
+      // tidak menimpa yang lebih baru (kirim ulang, dua tab, pindah perangkat).
+      ["c_student_answer", "client_seq", "bigint"],
     ];
 
     // ALTER TABLE needs table ownership and an exclusive lock even when the
@@ -807,7 +841,7 @@ const ensureExamSecuritySchema = () => {
         SELECT table_name, column_name
         FROM information_schema.columns
         WHERE table_schema = 'cbt'
-          AND table_name IN ('c_exam', 'c_exam_attendance')
+          AND table_name IN ('c_exam', 'c_exam_attendance', 'c_student_answer')
       `,
     );
     const existingColumns = new Set(
@@ -821,7 +855,7 @@ const ensureExamSecuritySchema = () => {
           `ALTER TABLE cbt.${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`,
         );
       } catch (error) {
-        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql, 20261203_exam_violation_log.sql, dan 20261204_cbt_statements_network.sql): ${error.message}`;
+        error.message = `Kolom cbt.${table}.${column} belum ada dan gagal ditambahkan (jalankan database/patches/20261020_exam_violation_rules.sql, 20261203_exam_violation_log.sql, 20261204_cbt_statements_network.sql, dan 20261206_cbt_answer_sync.sql): ${error.message}`;
         throw error;
       }
     }
@@ -834,6 +868,18 @@ const ensureExamSecuritySchema = () => {
         await pool.query(EXAM_VIOLATION_LOG_DDL);
       } catch (error) {
         error.message = `Tabel cbt.c_exam_violation_log belum ada dan gagal dibuat (jalankan database/patches/20261203_exam_violation_log.sql): ${error.message}`;
+        throw error;
+      }
+    }
+
+    const lateTable = await pool.query(
+      `SELECT to_regclass('cbt.c_student_answer_late') AS name`,
+    );
+    if (!lateTable.rows[0]?.name) {
+      try {
+        await pool.query(STUDENT_ANSWER_LATE_DDL);
+      } catch (error) {
+        error.message = `Tabel cbt.c_student_answer_late belum ada dan gagal dibuat (jalankan database/patches/20261206_cbt_answer_sync.sql): ${error.message}`;
         throw error;
       }
     }
@@ -1039,7 +1085,21 @@ const settleStudentAway = async (db, examId, studentId, action, meta = {}) => {
     return presentViolationState(afterLeave, false);
   }
 
-  const incremented = await recordAwayViolationIfDue(db, examId, studentId);
+  // "return" yang tertunda karena koneksi: halaman ujian mengirim lama keluar
+  // yang ia ukur sendiri (away_seconds). Bila di bawah masa tenggang, tidak
+  // dihitung walau permintaannya baru sampai setelah masa tenggang lewat.
+  // Sinyal keluar memang berasal dari halaman ujian, jadi ukuran ini sama
+  // tepercayanya dengan "leave" itu sendiri.
+  const clientAwaySeconds = Number(meta.clientAwaySeconds);
+  const returnedInTime =
+    action === "return" &&
+    Number.isFinite(clientAwaySeconds) &&
+    clientAwaySeconds >= 0 &&
+    clientAwaySeconds <
+      (Number(before.violation_duration_seconds) || VIOLATION_DURATION_DEFAULT);
+  const incremented = returnedInTime
+    ? false
+    : await recordAwayViolationIfDue(db, examId, studentId);
   const recorded = incremented || Boolean(before.away_counted);
   if (action === "return") {
     await clearAwayMark(db, examId, studentId);
@@ -1825,6 +1885,7 @@ router.get(
     const sessionResult = await pool.query(
       `
         SELECT
+          id AS attempt_id,
           start_at,
           COALESCE(violation_count, 0) AS violation_count,
           COALESCE(violation_baseline, 0) AS violation_baseline,
@@ -2037,9 +2098,10 @@ router.get(
       });
     }
 
+    await ensureExamSecuritySchema();
     const answerResult = await pool.query(
       `
-        SELECT sa.question_id, sa.answer_json, sa.is_doubt, q.q_type
+        SELECT sa.question_id, sa.answer_json, sa.is_doubt, sa.client_seq, q.q_type
         FROM cbt.c_student_answer sa
         LEFT JOIN cbt.c_question q ON q.id = sa.question_id
         WHERE sa.exam_id = $1 AND sa.student_id = $2
@@ -2065,7 +2127,349 @@ router.get(
   }),
 );
 
-// 2.7.2 POST Student Answer (Autosave)
+// ---------------------------------------------------------------------------
+// Penyimpanan jawaban siswa
+// ---------------------------------------------------------------------------
+// Batas waktu ditegakkan server: jawaban diterima sampai start_at + durasi +
+// ANSWER_GRACE_SECONDS. Masa tenggang menampung jawaban terakhir yang
+// terkirim lambat karena koneksi. Sesudahnya, atau setelah ujian ditutup,
+// jawaban dari perangkat disimpan sebagai jawaban susulan
+// (cbt.c_student_answer_late) dan baru dinilai bila guru menerimanya.
+const ANSWER_GRACE_SECONDS = 120;
+const ANSWER_BATCH_LIMIT = 300;
+
+/** Sesi ujian siswa + apakah waktunya (termasuk masa tenggang) sudah lewat. */
+const readStudentAttempt = async (db, examId, studentId, { lock = false } = {}) => {
+  const result = await db.query(
+    `
+      SELECT
+        a.id,
+        a.status,
+        (
+          a.start_at IS NOT NULL
+          AND COALESCE(e.duration_minutes, 0) > 0
+          AND NOW() > a.start_at
+            + (e.duration_minutes * INTERVAL '1 minute')
+            + ($3::int * INTERVAL '1 second')
+        ) AS expired
+      FROM cbt.c_exam_attendance a
+      JOIN cbt.c_exam e ON e.id = a.exam_id
+      WHERE a.exam_id = $1 AND a.student_id = $2
+      LIMIT 1
+      ${lock ? "FOR UPDATE OF a" : ""}
+    `,
+    [examId, studentId, ANSWER_GRACE_SECONDS],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return { ...row, status: normalizeAttendanceStatus(row.status) };
+};
+
+const parseClientSeq = (value) => {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
+const parseClientTime = (value) => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+/**
+ * [{ question_id, answer?, is_doubt?, seq?, answered_at? }] → item tervalidasi.
+ * Satu soal muncul sekali (yang seq-nya paling besar).
+ */
+const normalizeAnswerItems = (rawItems) => {
+  if (rawItems === undefined || rawItems === null) return { items: [] };
+  if (!Array.isArray(rawItems)) {
+    return { error: "Daftar jawaban tidak valid" };
+  }
+  if (rawItems.length > ANSWER_BATCH_LIMIT) {
+    return { error: `Maksimal ${ANSWER_BATCH_LIMIT} jawaban per kiriman` };
+  }
+  const latest = new Map();
+  rawItems.forEach((raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const questionId = parseInt(raw.question_id, 10);
+    if (!Number.isInteger(questionId)) return;
+    const hasAnswer = Object.prototype.hasOwnProperty.call(raw, "answer");
+    const hasDoubt = Object.prototype.hasOwnProperty.call(raw, "is_doubt");
+    if (!hasAnswer && !hasDoubt) return;
+    const item = {
+      questionId,
+      hasAnswer,
+      answer: hasAnswer ? (raw.answer ?? null) : undefined,
+      hasDoubt,
+      isDoubt: Boolean(raw.is_doubt),
+      seq: parseClientSeq(raw.seq),
+      answeredAt: parseClientTime(raw.answered_at),
+    };
+    const previous = latest.get(questionId);
+    if (!previous || (item.seq ?? 0) >= (previous.seq ?? 0)) {
+      latest.set(questionId, item);
+    }
+  });
+  return { items: [...latest.values()] };
+};
+
+/** Soal milik ujian + opsi yang dibutuhkan untuk menilai otomatis. */
+const loadAnswerQuestions = async (db, examId, questionIds) => {
+  const ids = [...new Set(questionIds)].filter(Number.isInteger);
+  if (!ids.length) return new Map();
+  const questionResult = await db.query(
+    `
+      SELECT q.id, q.q_type, q.score_point
+      FROM cbt.c_question q
+      JOIN cbt.c_exam e ON e.bank_id = q.bank_id
+      WHERE e.id = $1 AND q.id = ANY($2::int[])
+    `,
+    [examId, ids],
+  );
+  const questions = new Map(
+    questionResult.rows.map((row) => [row.id, { ...row, options: [] }]),
+  );
+  const withOptions = questionResult.rows
+    .filter((row) => [5, 6].includes(Number(row.q_type)))
+    .map((row) => row.id);
+  if (withOptions.length) {
+    const optionResult = await db.query(
+      `
+        SELECT id, question_id, is_correct, score_point
+        FROM cbt.c_question_options
+        WHERE question_id = ANY($1::int[])
+        ORDER BY id ASC
+      `,
+      [withOptions],
+    );
+    optionResult.rows.forEach((option) => {
+      questions.get(option.question_id)?.options.push(option);
+    });
+  }
+  return questions;
+};
+
+/** Jawaban dari siswa → bentuk yang disimpan + nilai otomatis (PG kompleks). */
+const prepareStudentAnswer = ({ question, answer, examId, studentId }) => {
+  const qType = Number(question.q_type);
+  if (qType === 6) {
+    const optionIds = question.options.map((option) => option.id);
+    const storedAnswer = resolveStudentMatchAnswer({
+      answer,
+      optionIds,
+      examId,
+      studentId,
+    });
+    return {
+      storedAnswer,
+      autoScore: getMatchAutoScore({
+        answerValue: storedAnswer,
+        maxPoints: question.score_point,
+        totalItems: optionIds.length,
+      }).score,
+    };
+  }
+  if (qType === 5 && isStatementTrueFalse(question, question.options)) {
+    const storedAnswer = sanitizeStatementAnswer(
+      answer,
+      question.options.map((option) => option.id),
+    );
+    return {
+      storedAnswer,
+      autoScore: scoreStatementAnswer(question.options, storedAnswer).score,
+    };
+  }
+  return { storedAnswer: answer, autoScore: null };
+};
+
+/**
+ * Simpan satu jawaban. seq dari perangkat: baris hanya diperbarui bila seq
+ * lebih besar dari yang tersimpan (kiriman lama/ganda tidak menimpa yang
+ * baru). Tanpa seq (klien lama) selalu menimpa. true = tersimpan.
+ */
+const upsertStudentAnswer = async (
+  db,
+  {
+    examId,
+    studentId,
+    questionId,
+    hasAnswer,
+    storedAnswer,
+    hasDoubt,
+    isDoubt,
+    autoScore,
+    seq = null,
+  },
+) => {
+  const fields = ["exam_id", "student_id", "question_id", "client_seq"];
+  const values = [examId, studentId, questionId, seq];
+  const placeholders = ["$1", "$2", "$3", "$4::bigint"];
+  const updateSet = ["client_seq = COALESCE(EXCLUDED.client_seq, sa.client_seq)"];
+
+  if (hasAnswer) {
+    fields.push("answer_json");
+    values.push(JSON.stringify(storedAnswer ?? null));
+    placeholders.push(`$${values.length}::jsonb`);
+    updateSet.push("answer_json = EXCLUDED.answer_json");
+  }
+  if (hasDoubt) {
+    fields.push("is_doubt");
+    values.push(Boolean(isDoubt));
+    placeholders.push(`$${values.length}`);
+    updateSet.push("is_doubt = EXCLUDED.is_doubt");
+  }
+  if (hasAnswer && autoScore !== null && autoScore !== undefined) {
+    fields.push("score_obtained");
+    values.push(autoScore);
+    placeholders.push(`$${values.length}`);
+    updateSet.push("score_obtained = EXCLUDED.score_obtained");
+  }
+  updateSet.push("updated_at = NOW()");
+
+  const result = await db.query(
+    `
+      INSERT INTO cbt.c_student_answer AS sa (${fields.join(", ")})
+      VALUES (${placeholders.join(", ")})
+      ON CONFLICT (exam_id, student_id, question_id)
+      DO UPDATE SET ${updateSet.join(", ")}
+      WHERE EXCLUDED.client_seq IS NULL
+         OR sa.client_seq IS NULL
+         OR sa.client_seq < EXCLUDED.client_seq
+      RETURNING sa.id
+    `,
+    values,
+  );
+  return result.rowCount > 0;
+};
+
+const isEmptyAnswerJson = (value) =>
+  value === null ||
+  value === undefined ||
+  value === "" ||
+  (Array.isArray(value) && value.length === 0) ||
+  (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+
+const stableAnswerJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stableAnswerJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableAnswerJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+};
+
+const isSameAnswerJson = (a, b) =>
+  (isEmptyAnswerJson(a) && isEmptyAnswerJson(b)) ||
+  stableAnswerJson(a) === stableAnswerJson(b);
+
+/**
+ * Terapkan sekumpulan jawaban.
+ * mode "save": langsung ke c_student_answer.
+ * mode "late": ke c_student_answer_late (bila berbeda dari jawaban tersimpan).
+ * Hasil per soal: saved | stale (server punya yang lebih baru) | unchanged |
+ * late | invalid (soal bukan milik ujian ini).
+ */
+const applyStudentAnswers = async (
+  db,
+  { examId, studentId, attemptId = null, items, mode, source = "late" },
+) => {
+  const questions = await loadAnswerQuestions(
+    db,
+    examId,
+    items.map((item) => item.questionId),
+  );
+  const current = new Map();
+  if (mode === "late" && items.length) {
+    const currentResult = await db.query(
+      `
+        SELECT question_id, answer_json
+        FROM cbt.c_student_answer
+        WHERE exam_id = $1 AND student_id = $2 AND question_id = ANY($3::int[])
+      `,
+      [examId, studentId, items.map((item) => item.questionId)],
+    );
+    currentResult.rows.forEach((row) => current.set(row.question_id, row.answer_json));
+  }
+
+  const counts = { saved: 0, stale: 0, unchanged: 0, late: 0, invalid: 0 };
+  const results = [];
+  for (const item of items) {
+    const question = questions.get(item.questionId);
+    let result;
+    if (!question) {
+      result = "invalid";
+    } else {
+      const { storedAnswer, autoScore } = item.hasAnswer
+        ? prepareStudentAnswer({ question, answer: item.answer, examId, studentId })
+        : { storedAnswer: undefined, autoScore: null };
+
+      if (mode === "save") {
+        const applied = await upsertStudentAnswer(db, {
+          examId,
+          studentId,
+          questionId: item.questionId,
+          hasAnswer: item.hasAnswer,
+          storedAnswer,
+          hasDoubt: item.hasDoubt,
+          isDoubt: item.isDoubt,
+          autoScore,
+          seq: item.seq,
+        });
+        result = applied ? "saved" : "stale";
+      } else if (
+        !item.hasAnswer ||
+        isSameAnswerJson(current.get(item.questionId), storedAnswer)
+      ) {
+        result = "unchanged";
+      } else {
+        await db.query(
+          `
+            INSERT INTO cbt.c_student_answer_late
+              (exam_id, student_id, question_id, attempt_id, answer_json,
+               score_obtained, client_seq, answered_at, source)
+            VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
+            ON CONFLICT (exam_id, student_id, question_id, client_seq) DO NOTHING
+          `,
+          [
+            examId,
+            studentId,
+            item.questionId,
+            attemptId,
+            JSON.stringify(storedAnswer ?? null),
+            autoScore,
+            item.seq ?? 0,
+            item.answeredAt,
+            source,
+          ],
+        );
+        result = "late";
+      }
+    }
+    counts[result] += 1;
+    results.push({ question_id: item.questionId, seq: item.seq, result });
+  }
+  return { results, counts };
+};
+
+/** attempt_id dari klien yang tidak cocok dengan sesi sekarang (diulang pengawas). */
+const attemptChangedResponse = (res, attempt) =>
+  res.status(409).json({
+    status: "attempt_changed",
+    attempt_id: attempt.id,
+    message:
+      "Sesi ujian ini sudah diulang oleh pengawas. Jawaban dari sesi sebelumnya tidak dikirim.",
+  });
+
+const readClientAttemptId = (body) => {
+  const parsed = parseInt(body?.attempt_id, 10);
+  return Number.isInteger(parsed) ? parsed : null;
+};
+
+// 2.7.2 POST Student Answer (Autosave, satu soal)
+// Dipertahankan untuk halaman ujian versi lama; halaman sekarang memakai
+// /answers/batch.
 router.post(
   "/student-exams/:exam_id/answers",
   authorize("student"),
@@ -2092,130 +2496,103 @@ router.post(
     await ensureExamSecuritySchema();
     await recordAwayViolationIfDue(pool, examId, userId);
 
-    const attendanceResult = await pool.query(
-      `
-        SELECT status
-        FROM cbt.c_exam_attendance
-        WHERE exam_id = $1 AND student_id = $2
-        LIMIT 1
-      `,
-      [examId, userId],
-    );
-
-    if (attendanceResult.rowCount === 0) {
+    const attempt = await readStudentAttempt(pool, examId, userId);
+    if (!attempt) {
       return res.status(403).json({
         status: "belum_masuk",
         message: "Anda belum masuk ujian. Silakan masukkan token.",
       });
     }
-
-    const currentStatus = normalizeAttendanceStatus(
-      attendanceResult.rows[0].status,
-    );
-    if (currentStatus !== "mengerjakan") {
+    if (attempt.status !== "mengerjakan") {
       return res.status(403).json({
-        status: currentStatus,
+        status: attempt.status,
+        message: "Status ujian tidak mengizinkan penyimpanan jawaban.",
+      });
+    }
+    if (attempt.expired) {
+      return res.status(403).json({
+        status: "waktu_habis",
+        message: "Waktu ujian sudah habis.",
+      });
+    }
+
+    const questions = await loadAnswerQuestions(pool, examId, [questionId]);
+    const question = questions.get(questionId);
+    if (!question) {
+      return res.status(404).json({ message: "Soal tidak ditemukan" });
+    }
+
+    const { storedAnswer, autoScore } = hasAnswer
+      ? prepareStudentAnswer({ question, answer, examId, studentId: userId })
+      : { storedAnswer: undefined, autoScore: null };
+
+    await upsertStudentAnswer(pool, {
+      examId,
+      studentId: userId,
+      questionId,
+      hasAnswer,
+      storedAnswer,
+      hasDoubt,
+      isDoubt: is_doubt,
+      autoScore,
+    });
+
+    return res.json({ message: "Jawaban disimpan" });
+  }),
+);
+
+// 2.7.2b POST Jawaban siswa (banyak soal sekaligus)
+// { attempt_id, answers: [{ question_id, answer?, is_doubt?, seq, answered_at }] }
+// Halaman ujian mengirim semua jawaban yang tertunda di perangkat dalam satu
+// permintaan. 409 attempt_changed: sesi diulang pengawas, salinan di
+// perangkat milik sesi lama. 403: status tidak mengizinkan (dikeluarkan,
+// menunggu izin), coba lagi setelah masuk ulang.
+router.post(
+  "/student-exams/:exam_id/answers/batch",
+  authorize("student"),
+  withTransaction(async (req, res, client) => {
+    const userId = req.user.id;
+    const examId = parseInt(req.params.exam_id, 10);
+    if (!Number.isInteger(examId)) {
+      return res.status(400).json({ message: "Exam ID tidak valid" });
+    }
+
+    const { items, error } = normalizeAnswerItems(req.body?.answers);
+    if (error) return res.status(400).json({ message: error });
+
+    await ensureExamSecuritySchema();
+    const attempt = await readStudentAttempt(client, examId, userId, { lock: true });
+    if (!attempt) {
+      return res.status(403).json({
+        status: "belum_masuk",
+        message: "Anda belum masuk ujian. Silakan masukkan token.",
+      });
+    }
+    const clientAttemptId = readClientAttemptId(req.body);
+    if (clientAttemptId !== null && clientAttemptId !== attempt.id) {
+      return attemptChangedResponse(res, attempt);
+    }
+
+    let mode;
+    if (attempt.status === "mengerjakan" && !attempt.expired) mode = "save";
+    else if (attempt.status === "mengerjakan" || attempt.status === "selesai") {
+      mode = "late";
+    } else {
+      return res.status(403).json({
+        status: attempt.status,
         message: "Status ujian tidak mengizinkan penyimpanan jawaban.",
       });
     }
 
-    const questionCheck = await pool.query(
-      `
-        SELECT q.id, q.q_type, q.score_point
-        FROM cbt.c_question q
-        JOIN cbt.c_exam e ON e.bank_id = q.bank_id
-        WHERE q.id = $1 AND e.id = $2
-        LIMIT 1
-      `,
-      [questionId, examId],
-    );
+    const { results, counts } = await applyStudentAnswers(client, {
+      examId,
+      studentId: userId,
+      attemptId: attempt.id,
+      items,
+      mode,
+    });
 
-    if (questionCheck.rowCount === 0) {
-      return res.status(404).json({ message: "Soal tidak ditemukan" });
-    }
-
-    const questionRow = questionCheck.rows[0];
-    let autoScore = null;
-    let storedAnswer = answer;
-
-    if (hasAnswer && Number(questionRow.q_type) === 6) {
-      const optionResult = await pool.query(
-        `SELECT id FROM cbt.c_question_options WHERE question_id = $1`,
-        [questionId],
-      );
-      const optionIds = optionResult.rows.map((row) => row.id);
-      storedAnswer = resolveStudentMatchAnswer({
-        answer,
-        optionIds,
-        examId,
-        studentId: userId,
-      });
-      const matchScore = getMatchAutoScore({
-        answerValue: storedAnswer,
-        maxPoints: questionRow.score_point,
-        totalItems: optionIds.length,
-      });
-      autoScore = matchScore.score;
-    }
-
-    if (hasAnswer && Number(questionRow.q_type) === 5) {
-      const optionResult = await pool.query(
-        `
-          SELECT id, is_correct, score_point
-          FROM cbt.c_question_options
-          WHERE question_id = $1
-          ORDER BY id ASC
-        `,
-        [questionId],
-      );
-      if (isStatementTrueFalse(questionRow, optionResult.rows)) {
-        storedAnswer = sanitizeStatementAnswer(
-          answer,
-          optionResult.rows.map((row) => row.id),
-        );
-        autoScore = scoreStatementAnswer(optionResult.rows, storedAnswer).score;
-      }
-    }
-
-    const insertFields = ["exam_id", "student_id", "question_id"];
-    const insertValues = [examId, userId, questionId];
-    const insertPlaceholders = ["$1", "$2", "$3"];
-    const updateSet = [];
-
-    if (hasAnswer) {
-      insertFields.push("answer_json");
-      insertValues.push(JSON.stringify(storedAnswer));
-      insertPlaceholders.push(`$${insertValues.length}::jsonb`);
-      updateSet.push("answer_json = EXCLUDED.answer_json");
-    }
-
-    if (hasDoubt) {
-      insertFields.push("is_doubt");
-      insertValues.push(Boolean(is_doubt));
-      insertPlaceholders.push(`$${insertValues.length}`);
-      updateSet.push("is_doubt = EXCLUDED.is_doubt");
-    }
-
-    if (autoScore !== null) {
-      insertFields.push("score_obtained");
-      insertValues.push(autoScore);
-      insertPlaceholders.push(`$${insertValues.length}`);
-      updateSet.push("score_obtained = EXCLUDED.score_obtained");
-    }
-
-    updateSet.push("updated_at = NOW()");
-
-    await pool.query(
-      `
-        INSERT INTO cbt.c_student_answer (${insertFields.join(", ")})
-        VALUES (${insertPlaceholders.join(", ")})
-        ON CONFLICT (exam_id, student_id, question_id)
-        DO UPDATE SET ${updateSet.join(", ")}
-      `,
-      insertValues,
-    );
-
-    return res.json({ message: "Jawaban disimpan" });
+    return res.json({ attempt_id: attempt.id, mode, results, counts });
   }),
 );
 
@@ -2226,7 +2603,7 @@ export const recordStudentExamAway = async (
   req,
   res,
   pool,
-  { exam_id, action: rawAction, reason, platform } = {},
+  { exam_id, action: rawAction, reason, platform, away_seconds } = {},
 ) => {
   const userId = req.user.id;
   const examId = parseInt(exam_id, 10);
@@ -2277,6 +2654,8 @@ export const recordStudentExamAway = async (
     reason,
     platform,
     userAgent: req.headers["user-agent"],
+    clientAwaySeconds:
+      away_seconds === undefined || away_seconds === null ? undefined : away_seconds,
   });
   return res.json({
     message: settled?.recorded
@@ -2294,6 +2673,7 @@ router.post(
       exam_id: req.params.exam_id,
       action: req.body?.action,
       reason: req.body?.reason,
+      away_seconds: req.body?.away_seconds,
       platform: "web",
     }),
   ),
@@ -2316,15 +2696,22 @@ router.post(
     const rtt = Number.isInteger(rawRtt) && rawRtt >= 0 ? Math.min(rawRtt, 600000) : null;
     const rawQuality = String(req.body?.quality || "").trim().toLowerCase();
     const quality = NETWORK_QUALITIES.has(rawQuality) ? rawQuality : null;
+    // Jawaban yang belum sampai ke server (antrean di perangkat siswa).
+    const rawPending = parseInt(req.body?.pending_answers, 10);
+    const pending =
+      Number.isInteger(rawPending) && rawPending >= 0 ? Math.min(rawPending, 10000) : null;
 
     await ensureExamSecuritySchema();
     await pool.query(
       `
         UPDATE cbt.c_exam_attendance
-        SET net_rtt_ms = $3, net_quality = $4, net_updated_at = NOW()
+        SET net_rtt_ms = $3,
+            net_quality = $4,
+            net_pending_answers = $5,
+            net_updated_at = NOW()
         WHERE exam_id = $1 AND student_id = $2 AND status = 'mengerjakan'
       `,
-      [examId, req.user.id, rtt, quality],
+      [examId, req.user.id, rtt, quality, pending],
     );
 
     return res.json({ ok: true, server_time: Date.now() });
@@ -2332,10 +2719,14 @@ router.post(
 );
 
 // 2.8 POST Student finish exam
+// { attempt_id?, answers?: [...] } — jawaban yang masih tertunda di perangkat
+// ikut dikirim, lalu ujian ditutup dalam satu transaksi: tidak ada keadaan
+// "ujian sudah ditutup tetapi jawaban terakhir belum masuk". Jawaban yang
+// tiba setelah waktu + masa tenggang menjadi jawaban susulan.
 router.post(
   "/student-exams/:exam_id/finish",
   authorize("student"),
-  withQuery(async (req, res, pool) => {
+  withTransaction(async (req, res, client) => {
     const userId = req.user.id;
     const examId = parseInt(req.params.exam_id, 10);
 
@@ -2343,49 +2734,61 @@ router.post(
       return res.status(400).json({ message: "Exam ID tidak valid" });
     }
 
-    const attendanceResult = await pool.query(
-      `
-        SELECT status
-        FROM cbt.c_exam_attendance
-        WHERE exam_id = $1 AND student_id = $2
-        LIMIT 1
-      `,
-      [examId, userId],
-    );
+    const { items, error } = normalizeAnswerItems(req.body?.answers);
+    if (error) return res.status(400).json({ message: error });
 
-    if (attendanceResult.rowCount === 0) {
+    await ensureExamSecuritySchema();
+    const attempt = await readStudentAttempt(client, examId, userId, { lock: true });
+    if (!attempt) {
       return res.status(403).json({
         status: "belum_masuk",
         message: "Anda belum masuk ujian. Silakan masukkan token.",
       });
     }
-
-    const currentStatus = normalizeAttendanceStatus(
-      attendanceResult.rows[0].status,
-    );
-    if (currentStatus === "selesai") {
-      return res.json({ message: "Ujian sudah selesai." });
+    const clientAttemptId = readClientAttemptId(req.body);
+    if (clientAttemptId !== null && clientAttemptId !== attempt.id) {
+      return attemptChangedResponse(res, attempt);
     }
-    if (currentStatus === "pelanggaran") {
+    if (attempt.status === "pelanggaran") {
       return res.status(403).json({
         status: "pelanggaran",
         message: "Status ujian Anda pelanggaran.",
       });
     }
 
-    await pool.query(
-      `
-        UPDATE cbt.c_exam_attendance
-        SET status = 'selesai',
-            updated_at = NOW()
-        WHERE exam_id = $1 AND student_id = $2
-      `,
-      [examId, userId],
-    );
-    await ensureExamSecuritySchema();
-    await closeOpenAwayLog(pool, examId, userId);
+    const mode =
+      attempt.status === "mengerjakan" && !attempt.expired ? "save" : "late";
+    const { results, counts } = items.length
+      ? await applyStudentAnswers(client, {
+          examId,
+          studentId: userId,
+          attemptId: attempt.id,
+          items,
+          mode,
+        })
+      : { results: [], counts: {} };
 
-    return res.json({ message: "Ujian selesai." });
+    const alreadyFinished = attempt.status === "selesai";
+    if (!alreadyFinished) {
+      await client.query(
+        `
+          UPDATE cbt.c_exam_attendance
+          SET status = 'selesai',
+              net_pending_answers = NULL,
+              updated_at = NOW()
+          WHERE exam_id = $1 AND student_id = $2
+        `,
+        [examId, userId],
+      );
+      await closeOpenAwayLog(client, examId, userId);
+    }
+
+    return res.json({
+      message: alreadyFinished ? "Ujian sudah selesai." : "Ujian selesai.",
+      attempt_id: attempt.id,
+      results,
+      counts,
+    });
   }),
 );
 
@@ -2463,6 +2866,12 @@ router.get(
             AND sa.answer_json IS NOT NULL
             AND sa.answer_json NOT IN ('null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb)
           GROUP BY sa.student_id
+        ),
+        late_counts AS (
+          SELECT student_id, COUNT(*)::int AS total
+          FROM cbt.c_student_answer_late
+          WHERE exam_id = $1 AND decision IS NULL
+          GROUP BY student_id
         )
         SELECT
           sc.user_id as id,
@@ -2508,6 +2917,8 @@ router.get(
           COALESCE(ac.total, 0) AS answered_count,
           CASE WHEN a.status = 'mengerjakan' THEN a.net_quality END AS net_quality,
           CASE WHEN a.status = 'mengerjakan' THEN a.net_rtt_ms END AS net_rtt_ms,
+          CASE WHEN a.status = 'mengerjakan' THEN a.net_pending_answers END AS pending_answers,
+          COALESCE(lc.total, 0) AS late_answers,
           CASE
             WHEN a.status = 'mengerjakan' AND a.net_updated_at IS NOT NULL
               THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - a.net_updated_at))))::int
@@ -2520,6 +2931,7 @@ router.get(
         LEFT JOIN violation_summary vs ON vs.student_id = sc.user_id
         LEFT JOIN last_violation lv ON lv.student_id = sc.user_id
         LEFT JOIN answer_counts ac ON ac.student_id = sc.user_id
+        LEFT JOIN late_counts lc ON lc.student_id = sc.user_id
         WHERE ec.exam_id = $1
         ORDER BY c.name ASC, sc.full_name ASC
       `,
@@ -2622,6 +3034,8 @@ router.put(
   "/exam-attendance/:exam_id/student/:student_id/allow",
   authorize("satuan", "teacher"),
   withTransaction(async (req, res, client) => {
+    // Skema disiapkan sebelum transaksi ini mengunci tabel (lihat repeat).
+    await ensureExamSecuritySchema();
     const examId = parseInt(req.params.exam_id, 10);
     const studentId = parseInt(req.params.student_id, 10);
     const { question_id } = req.body || {};
@@ -2697,6 +3111,9 @@ router.delete(
   "/exam-attendance/:exam_id/student/:student_id/repeat",
   authorize("satuan", "teacher"),
   withTransaction(async (req, res, client) => {
+    // Skema disiapkan (ALTER/CREATE lewat koneksi lain) sebelum transaksi ini
+    // mengunci tabel, agar keduanya tidak saling menunggu.
+    await ensureExamSecuritySchema();
     const examId = parseInt(req.params.exam_id, 10);
     const studentId = parseInt(req.params.student_id, 10);
     const user = req.user;
@@ -2732,6 +3149,13 @@ router.delete(
     await client.query(
       `
         DELETE FROM cbt.c_student_answer
+        WHERE exam_id = $1 AND student_id = $2
+      `,
+      [examId, studentId],
+    );
+    await client.query(
+      `
+        DELETE FROM cbt.c_student_answer_late
         WHERE exam_id = $1 AND student_id = $2
       `,
       [examId, studentId],
@@ -2801,10 +3225,11 @@ router.put(
       return res.status(403).json({ message: "Akses tidak diizinkan" });
     }
 
+    await ensureExamSecuritySchema();
     const updateResult = await pool.query(
       `
         UPDATE cbt.c_exam_attendance
-        SET status = 'selesai', updated_at = NOW()
+        SET status = 'selesai', net_pending_answers = NULL, updated_at = NOW()
         WHERE exam_id = $1 AND student_id = $2
       `,
       [examId, studentId],
@@ -2817,6 +3242,315 @@ router.put(
     await closeOpenAwayLog(pool, examId, studentId);
 
     return res.json({ message: "Ujian diselesaikan" });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Jawaban susulan (Teacher/Admin)
+// ---------------------------------------------------------------------------
+// Jawaban dari perangkat siswa yang tiba setelah waktu ujian + masa tenggang
+// habis atau setelah ujian ditutup, serta jawaban dari file cadangan yang
+// diimpor pengawas. Tidak dinilai sampai guru menerimanya.
+
+/** Guru pemilik bank soal atau admin satuan yang sama. */
+const checkExamManageAccess = async (db, examId, user) => {
+  const result = await db.query(
+    `
+      SELECT e.id, b.teacher_id, ut.homebase_id
+      FROM cbt.c_exam e
+      JOIN cbt.c_bank b ON e.bank_id = b.id
+      LEFT JOIN u_teachers ut ON b.teacher_id = ut.user_id
+      WHERE e.id = $1
+      LIMIT 1
+    `,
+    [examId],
+  );
+  if (result.rowCount === 0) {
+    return { status: 404, message: "Ujian tidak ditemukan" };
+  }
+  const owner = result.rows[0];
+  if (user.role === "teacher" && owner.teacher_id !== user.id) {
+    return { status: 403, message: "Akses tidak diizinkan" };
+  }
+  if (user.role === "admin" && owner.homebase_id !== user.homebase_id) {
+    return { status: 403, message: "Akses tidak diizinkan" };
+  }
+  return null;
+};
+
+// 2.9.0.3 GET Jawaban susulan
+// ?student_id= (opsional), ?all=1 untuk menyertakan yang sudah diputuskan.
+router.get(
+  "/exam-attendance/:exam_id/late-answers",
+  authorize("satuan", "teacher"),
+  withQuery(async (req, res, pool) => {
+    const examId = parseInt(req.params.exam_id, 10);
+    if (!Number.isInteger(examId)) {
+      return res.status(400).json({ message: "Exam ID tidak valid" });
+    }
+    const denied = await checkExamManageAccess(pool, examId, req.user);
+    if (denied) return res.status(denied.status).json({ message: denied.message });
+
+    const studentId = parseInt(req.query.student_id, 10);
+    const includeDecided = req.query.all === "1";
+
+    await ensureExamSecuritySchema();
+    const result = await pool.query(
+      `
+        SELECT
+          l.id,
+          l.student_id,
+          u.full_name AS student_name,
+          st.nis,
+          l.question_id,
+          q.q_type,
+          q.content AS question_content,
+          l.answer_json,
+          l.score_obtained,
+          sa.answer_json AS current_answer,
+          l.source,
+          l.client_seq,
+          l.answered_at,
+          l.received_at,
+          l.decision,
+          l.decided_at
+        FROM cbt.c_student_answer_late l
+        JOIN cbt.c_question q ON q.id = l.question_id
+        LEFT JOIN public.u_users u ON u.id = l.student_id
+        LEFT JOIN public.u_students st ON st.user_id = l.student_id
+        LEFT JOIN cbt.c_student_answer sa
+          ON sa.exam_id = l.exam_id
+         AND sa.student_id = l.student_id
+         AND sa.question_id = l.question_id
+        WHERE l.exam_id = $1
+          AND ($2::int IS NULL OR l.student_id = $2)
+          AND ($3::boolean OR l.decision IS NULL)
+        ORDER BY u.full_name ASC NULLS LAST, l.question_id ASC, l.client_seq DESC
+        LIMIT 1000
+      `,
+      [examId, Number.isInteger(studentId) ? studentId : null, includeDecided],
+    );
+
+    const questionIds = [...new Set(result.rows.map((row) => row.question_id))];
+    const options = new Map();
+    if (questionIds.length) {
+      const optionResult = await pool.query(
+        `
+          SELECT id, question_id, label, content
+          FROM cbt.c_question_options
+          WHERE question_id = ANY($1::int[])
+          ORDER BY id ASC
+        `,
+        [questionIds],
+      );
+      optionResult.rows.forEach((option) => {
+        if (!options.has(option.question_id)) options.set(option.question_id, []);
+        options.get(option.question_id).push({
+          id: option.id,
+          label: option.label,
+          content: option.content,
+        });
+      });
+    }
+
+    return res.json({
+      data: result.rows.map((row) => ({
+        ...row,
+        client_seq: Number(row.client_seq) || 0,
+        // Esai/isian singkat: opsi berisi kunci jawaban, tidak perlu dikirim.
+        options: STUDENT_TEXT_ANSWER_TYPES.includes(Number(row.q_type))
+          ? []
+          : options.get(row.question_id) || [],
+      })),
+    });
+  }),
+);
+
+// 2.9.0.4 PUT Putuskan jawaban susulan { ids: [...], decision: accept | reject }
+// Diterima: jawaban menggantikan jawaban tersimpan siswa untuk soal itu
+// (yang paling baru bila ada beberapa). Kiriman lain untuk soal yang sama
+// yang lebih lama ikut ditandai "superseded".
+router.put(
+  "/exam-attendance/:exam_id/late-answers/decide",
+  authorize("satuan", "teacher"),
+  withTransaction(async (req, res, client) => {
+    await ensureExamSecuritySchema();
+    const examId = parseInt(req.params.exam_id, 10);
+    if (!Number.isInteger(examId)) {
+      return res.status(400).json({ message: "Exam ID tidak valid" });
+    }
+    const decision = String(req.body?.decision || "");
+    if (!["accept", "reject"].includes(decision)) {
+      return res.status(400).json({ message: "Keputusan tidak valid" });
+    }
+    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [])
+      .map((id) => parseInt(id, 10))
+      .filter(Number.isInteger);
+    if (!ids.length) {
+      return res.status(400).json({ message: "Pilih jawaban susulan terlebih dahulu" });
+    }
+
+    const denied = await checkExamManageAccess(client, examId, req.user);
+    if (denied) return res.status(denied.status).json({ message: denied.message });
+
+    const rowsResult = await client.query(
+      `
+        SELECT id, student_id, question_id, answer_json, score_obtained, client_seq
+        FROM cbt.c_student_answer_late
+        WHERE exam_id = $1 AND id = ANY($2::bigint[]) AND decision IS NULL
+        ORDER BY client_seq DESC, id DESC
+        FOR UPDATE
+      `,
+      [examId, ids],
+    );
+
+    if (decision === "reject") {
+      await client.query(
+        `
+          UPDATE cbt.c_student_answer_late
+          SET decision = 'rejected', decided_by = $3, decided_at = NOW()
+          WHERE exam_id = $1 AND id = ANY($2::bigint[]) AND decision IS NULL
+        `,
+        [examId, rowsResult.rows.map((row) => row.id), req.user.id],
+      );
+      return res.json({
+        message: `${rowsResult.rowCount} jawaban susulan ditolak`,
+        accepted: 0,
+        rejected: rowsResult.rowCount,
+      });
+    }
+
+    // Satu jawaban per siswa per soal: yang seq-nya paling besar.
+    const chosen = new Map();
+    rowsResult.rows.forEach((row) => {
+      const key = `${row.student_id}:${row.question_id}`;
+      if (!chosen.has(key)) chosen.set(key, row);
+    });
+
+    for (const row of chosen.values()) {
+      await upsertStudentAnswer(client, {
+        examId,
+        studentId: row.student_id,
+        questionId: row.question_id,
+        hasAnswer: true,
+        storedAnswer: row.answer_json,
+        hasDoubt: false,
+        autoScore: row.score_obtained === null ? null : Number(row.score_obtained),
+        seq: null,
+      });
+      await client.query(
+        `
+          UPDATE cbt.c_student_answer_late
+          SET decision = CASE WHEN id = $4 THEN 'accepted' ELSE 'superseded' END,
+              decided_by = $5,
+              decided_at = NOW()
+          WHERE exam_id = $1
+            AND student_id = $2
+            AND question_id = $3
+            AND decision IS NULL
+            AND (id = $4 OR client_seq <= $6)
+        `,
+        [examId, row.student_id, row.question_id, row.id, req.user.id, row.client_seq],
+      );
+    }
+
+    return res.json({
+      message: `${chosen.size} jawaban susulan diterima`,
+      accepted: chosen.size,
+      rejected: 0,
+    });
+  }),
+);
+
+/** Isi file "Download Jawaban" (teks berisi JSON, atau JSON saja) → objek. */
+const readBackupPayload = (raw) => {
+  if (raw && typeof raw === "object") return raw;
+  const text = String(raw || "");
+  const marker = text.indexOf("DATA MENTAH (JSON)");
+  const jsonText = marker >= 0 ? text.slice(text.indexOf("{", marker)) : text;
+  try {
+    return JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+};
+
+// 2.9.0.5 POST Impor file cadangan jawaban siswa { backup: <isi file> }
+// Jawaban yang berbeda dari jawaban tersimpan masuk sebagai jawaban susulan
+// (sumber "import"); tetap perlu diterima guru.
+router.post(
+  "/exam-attendance/:exam_id/student/:student_id/late-answers/import",
+  authorize("satuan", "teacher"),
+  withTransaction(async (req, res, client) => {
+    await ensureExamSecuritySchema();
+    const examId = parseInt(req.params.exam_id, 10);
+    const studentId = parseInt(req.params.student_id, 10);
+    if (!Number.isInteger(examId) || !Number.isInteger(studentId)) {
+      return res.status(400).json({ message: "Parameter tidak valid" });
+    }
+
+    const denied = await checkExamManageAccess(client, examId, req.user);
+    if (denied) return res.status(denied.status).json({ message: denied.message });
+
+    const backup = readBackupPayload(req.body?.backup);
+    if (!backup || typeof backup !== "object") {
+      return res.status(400).json({
+        message: "File cadangan tidak terbaca. Pilih file hasil tombol Download Jawaban.",
+      });
+    }
+    const backupExamId = parseInt(backup.exam?.id, 10);
+    const backupStudentId = parseInt(backup.student?.id ?? backup.student_id, 10);
+    if (backupExamId !== examId) {
+      return res.status(400).json({ message: "File cadangan ini bukan untuk ujian ini." });
+    }
+    if (backupStudentId !== studentId) {
+      return res.status(400).json({ message: "File cadangan ini milik siswa lain." });
+    }
+
+    const attendance = await client.query(
+      `SELECT id FROM cbt.c_exam_attendance WHERE exam_id = $1 AND student_id = $2 LIMIT 1`,
+      [examId, studentId],
+    );
+    if (attendance.rowCount === 0) {
+      return res.status(404).json({ message: "Siswa belum memiliki sesi ujian ini." });
+    }
+    const attemptId = attendance.rows[0].id;
+
+    const rawAnswers = Array.isArray(backup.answers)
+      ? backup.answers
+      : Object.values(backup.answers || {});
+    const { items, error } = normalizeAnswerItems(
+      rawAnswers
+        .filter((row) => row && Object.prototype.hasOwnProperty.call(row, "answer"))
+        .slice(0, ANSWER_BATCH_LIMIT)
+        .map((row) => ({
+          question_id: row.question_id,
+          answer: row.answer,
+          // File versi lama tidak punya seq: pakai waktu menjawab.
+          seq: row.seq || Date.parse(row.answered_at) || 1,
+          answered_at: row.answered_at,
+        })),
+    );
+    if (error) return res.status(400).json({ message: error });
+
+    const { counts } = await applyStudentAnswers(client, {
+      examId,
+      studentId,
+      attemptId,
+      items,
+      mode: "late",
+      source: "import",
+    });
+
+    const backupAttemptId = parseInt(backup.attempt_id, 10);
+    return res.json({
+      message:
+        counts.late > 0
+          ? `${counts.late} jawaban dari file berbeda dengan jawaban tersimpan dan menunggu keputusan`
+          : "Semua jawaban di file sudah sama dengan jawaban tersimpan",
+      counts,
+      attempt_mismatch: Number.isInteger(backupAttemptId) && backupAttemptId !== attemptId,
+    });
   }),
 );
 

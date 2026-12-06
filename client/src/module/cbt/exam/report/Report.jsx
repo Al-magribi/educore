@@ -108,6 +108,10 @@ const Report = ({ exam_id, exam_name, token }) => {
         item.net_age_seconds === null || item.net_age_seconds === undefined
           ? null
           : Number(item.net_age_seconds),
+      // Jawaban yang belum sampai ke server (laporan terakhir perangkat siswa).
+      pendingAnswers: Number(item.pending_answers) || 0,
+      // Jawaban susulan yang menunggu keputusan guru.
+      lateAnswers: Number(item.late_answers) || 0,
     }));
   }, [attendanceResponse]);
 
