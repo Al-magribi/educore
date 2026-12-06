@@ -1,6 +1,9 @@
-import React, { useDeferredValue, useState } from "react";
+import React, { useDeferredValue, useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
-import { useGetStudentExamsQuery } from "../../../../service/cbt/ApiExam";
+import {
+  useGetStudentExamsQuery,
+  useSaveStudentExamAnswersBatchMutation,
+} from "../../../../service/cbt/ApiExam";
 import JoinExamModal from "./JoinExamModal";
 import {
   Alert,
@@ -35,7 +38,18 @@ import {
   StatCard,
 } from "../../../../components/ui/muse";
 import { museColors, museRadius } from "../../../../config/theme";
-import { downloadLocalAnswers, readLocalAnswers } from "../localAnswers";
+import {
+  applySyncResults,
+  downloadLocalAnswers,
+  hasAnswerValue,
+  listPendingAnswers,
+  pruneLocalAnswers,
+  readLocalAnswers,
+} from "../localAnswers";
+
+// Status ujian yang masih menerima kiriman jawaban dari perangkat
+// (setelah selesai, server menyimpannya sebagai jawaban susulan).
+const SENDABLE_STATUSES = new Set(["mengerjakan", "selesai"]);
 
 const ATTENDANCE_TAGS = {
   mengerjakan: { color: "processing", label: "Sedang dikerjakan" },
@@ -67,6 +81,40 @@ const StudentExamList = () => {
   const deferredSearch = useDeferredValue(search);
   const userId = useSelector((state) => state.auth?.user?.id);
   const { message } = App.useApp();
+  const [saveBatch] = useSaveStudentExamAnswersBatchMutation();
+  const [, setLocalVersion] = useState(0);
+  const sentRef = useRef(new Set());
+
+  useEffect(() => {
+    pruneLocalAnswers();
+  }, []);
+
+  // Jawaban yang masih tertunda di perangkat ini (mis. ujian ditutup saat
+  // koneksi putus) dikirim sekali saat daftar ujian dibuka.
+  useEffect(() => {
+    if (!userId || !Array.isArray(data)) return;
+    data.forEach((exam) => {
+      if (!SENDABLE_STATUSES.has(exam.attendance_status)) return;
+      if (sentRef.current.has(exam.id)) return;
+      const local = readLocalAnswers(userId, exam.id);
+      const pending = listPendingAnswers(userId, exam.id).slice(0, 200);
+      if (!local?.attempt_id || !pending.length) return;
+      sentRef.current.add(exam.id);
+      saveBatch({ exam_id: exam.id, attempt_id: local.attempt_id, answers: pending })
+        .unwrap()
+        .then((response) => {
+          applySyncResults(userId, exam.id, response?.results || []);
+          setLocalVersion((value) => value + 1);
+          const late = Number(response?.counts?.late) || 0;
+          if (late > 0) {
+            message.info(
+              `${late} jawaban "${exam.name}" dari perangkat ini terkirim dan menunggu keputusan guru.`,
+            );
+          }
+        })
+        .catch(() => null);
+    });
+  }, [data, message, saveBatch, userId]);
 
   const handleDownload = (exam) => {
     const ok = downloadLocalAnswers(userId, exam.id);
@@ -196,8 +244,9 @@ const StudentExamList = () => {
                   const attendanceTag = ATTENDANCE_TAGS[item.attendance_status];
                   const localAnswers = readLocalAnswers(userId, item.id);
                   const localCount = Object.values(localAnswers?.answers || {}).filter(
-                    (row) => row.answer !== undefined,
+                    (row) => hasAnswerValue(row?.answer),
                   ).length;
+                  const pendingCount = listPendingAnswers(userId, item.id).length;
                   const hasTaken = Boolean(attendanceTag) || Boolean(localAnswers);
                   return (
                   <Col key={item.id} xs={24} md={12} xl={8}>
@@ -255,7 +304,9 @@ const StudentExamList = () => {
                           <Tooltip
                             title={
                               localAnswers
-                                ? `${localCount} jawaban tersimpan di perangkat ini`
+                                ? pendingCount > 0
+                                  ? `${localCount} jawaban di perangkat ini, ${pendingCount} belum terkirim. Serahkan file ke pengawas bila tidak bisa terkirim.`
+                                  : `${localCount} jawaban tersimpan di perangkat ini`
                                 : "Jawaban ujian ini tidak tersimpan di perangkat ini"
                             }
                           >
