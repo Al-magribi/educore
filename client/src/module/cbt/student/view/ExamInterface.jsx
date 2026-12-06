@@ -9,7 +9,6 @@ import {
   Grid,
   Layout,
   Modal,
-  Progress,
   Row,
   Skeleton,
   Space,
@@ -34,7 +33,6 @@ import {
   useGetStudentExamAnswersQuery,
   useGetStudentExamQuestionsQuery,
   useMarkStudentExamViolationMutation,
-  useSaveStudentExamAnswerMutation,
 } from "../../../../service/cbt/ApiExam";
 import ProgressPanel from "../components/ProgressPanel";
 import QuestionListPanel from "../components/QuestionListPanel";
@@ -60,25 +58,34 @@ import {
   qualityFromRtt,
 } from "../../networkQuality";
 import {
+  applySyncResults,
   downloadLocalAnswers,
   hasAnswerValue,
-  isSameAnswer,
-  listLocalAnswers,
-  markLocalAnswerSynced,
+  listPendingAnswers,
   markLocalExamFinished,
-  saveLocalAnswer,
+  openAttemptStore,
+  pruneLocalAnswers,
+  reconcileWithServer,
+  recordLocalAnswer,
 } from "../localAnswers";
+import { useAnswerSync } from "../useAnswerSync";
 
-// Jawaban yang belum sampai ke server dicoba kirim ulang tiap selang ini.
-const ANSWER_RETRY_INTERVAL_MS = 8000;
+// Jeda sebelum mengirim perubahan jawaban. Pilihan ganda dikirim hampir
+// langsung; ketikan uraian/isian dikumpulkan dulu.
+const SYNC_DELAY_CHOICE_MS = 150;
+const SYNC_DELAY_TEXT_MS = 800;
 // Jeda sebelum mengulang penyelesaian otomatis (waktu habis) yang gagal.
 const AUTO_FINISH_RETRY_MS = 5000;
+// Pesan keluar/kembali yang gagal terkirim dicoba lagi dengan jeda ini (maks).
+const VIOLATION_RETRY_MAX_MS = 10000;
+// Bila konfirmasi "kembali" belum datang selama ini, tutup layar peringatan
+// dan biarkan siswa lanjut; konfirmasinya tetap dikirim di belakang.
+const RETURN_WAIT_MS = 2500;
 
 const FINISH_STEPS = [
-  "Memeriksa jawaban di server",
-  "Mengirim jawaban dari perangkat",
-  "Memeriksa ulang jawaban",
-  "Menyelesaikan ujian",
+  "Menyimpan jawaban terakhir",
+  "Mengirim jawaban dan menutup ujian",
+  "Selesai",
 ];
 
 // Petunjuk kembali ke layar ujian, sesuai jenis keluar yang sedang terjadi.
@@ -124,8 +131,7 @@ const ExamInterface = () => {
     isError: isExamError,
     error: examError,
   } = useGetStudentExamQuestionsQuery({ exam_id: examId }, { skip: !examId });
-  const { data: savedAnswers, refetch: refetchSavedAnswers } =
-    useGetStudentExamAnswersQuery(
+  const { data: savedAnswers } = useGetStudentExamAnswersQuery(
     { exam_id: examId },
     { skip: !examId },
   );
@@ -219,7 +225,6 @@ const ExamInterface = () => {
   const [remainingSeconds, setRemainingSeconds] = useState(null);
   const [finishExam] = useFinishStudentExamMutation();
   const [markViolation] = useMarkStudentExamViolationMutation();
-  const [saveAnswer] = useSaveStudentExamAnswerMutation();
   const [isAutoFinishing, setIsAutoFinishing] = useState(false);
   const [strikeCount, setStrikeCount] = useState(0);
   const [awayOpen, setAwayOpen] = useState(false);
@@ -303,6 +308,8 @@ const ExamInterface = () => {
   // Kualitas koneksi: ukur waktu bolak-balik ke server berkala, tampilkan ke
   // siswa, dan laporkan ke pengawas (tab Kehadiran).
   const [network, setNetwork] = useState({ quality: null, rtt: null });
+  // Jumlah jawaban tertunda di perangkat, ikut dilaporkan ke pengawas.
+  const pendingCountRef = useRef(0);
   useEffect(() => {
     if (!isCountdownReady || !examId) return undefined;
     let cancelled = false;
@@ -322,7 +329,11 @@ const ExamInterface = () => {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rtt_ms: lastRtt, quality: lastQuality }),
+          body: JSON.stringify({
+            rtt_ms: lastRtt,
+            quality: lastQuality,
+            pending_answers: pendingCountRef.current,
+          }),
           cache: "no-store",
         });
         if (!response.ok) throw new Error(String(response.status));
@@ -386,15 +397,44 @@ const ExamInterface = () => {
   useEffect(() => {
     if (!isCountdownReady || !examId) return;
 
-    const sendAway = (action, reason) =>
-      markViolation({ exam_id: examId, action, ...(reason ? { reason } : {}) })
-        .unwrap()
-        .catch(() => null);
+    let disposed = false;
+    let chain = Promise.resolve();
+    // Penanda kejadian keluar; respons "return" yang datang terlambat tidak
+    // mengubah layar bila siswa sudah keluar lagi.
+    let episode = 0;
+    const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+    // Pesan keluar/kembali dikirim berurutan. Dengan retry, yang gagal karena
+    // koneksi dicoba lagi, agar server tidak tertinggal dengan status "sedang
+    // keluar" lalu menghitung pelanggaran untuk siswa yang sudah kembali.
+    const sendAway = (action, extra = {}, { retry = false } = {}) => {
+      const run = async () => {
+        for (let attempt = 0; !disposed; attempt += 1) {
+          try {
+            return await markViolation({ exam_id: examId, action, ...extra }).unwrap();
+          } catch (error) {
+            const status = Number(error?.status);
+            const transient =
+              !Number.isFinite(status) ||
+              status >= 500 ||
+              status === 408 ||
+              status === 429;
+            if (!retry || !transient) return null;
+            await sleep(Math.min(VIOLATION_RETRY_MAX_MS, 1000 * 2 ** attempt));
+          }
+        }
+        return null;
+      };
+      const result = chain.then(run);
+      chain = result.catch(() => null);
+      return result;
+    };
 
     const onHide = (reason) => {
       if (finishLockRef.current || awayActiveRef.current || kickedRedirectRef.current) {
         return;
       }
+      episode += 1;
       awayActiveRef.current = true;
       expireSentRef.current = false;
       returnStartedRef.current = false;
@@ -403,45 +443,64 @@ const ExamInterface = () => {
       setAwayRemaining(durationRef.current);
       setAwayOpen(true);
       // Di aplikasi, "leave" sudah dikirim native.
-      if (!inApp) void sendAway("leave", reason);
+      if (!inApp) void sendAway("leave", reason ? { reason } : {}, { retry: true });
     };
 
     // appPayload: respons "return" yang dikirim aplikasi (undefined di browser).
     const onShow = (appPayload) => {
       if (!awayActiveRef.current || returnStartedRef.current) return;
       returnStartedRef.current = true;
-      const elapsed = leftAtRef.current
-        ? Math.floor((Date.now() - leftAtRef.current) / 1000)
-        : durationRef.current;
-      const remain = Math.max(0, durationRef.current - elapsed);
-      setAwayRemaining(remain);
-      const settled = inApp
-        ? Promise.resolve(appPayload || null)
-        : sendAway("return");
-      void settled.then((payload) => {
+      const myEpisode = episode;
+      const elapsedMs = leftAtRef.current
+        ? Date.now() - leftAtRef.current
+        : durationRef.current * 1000;
+      const elapsed = Math.floor(elapsedMs / 1000);
+      setAwayRemaining(Math.max(0, durationRef.current - elapsed));
+
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
         awayActiveRef.current = false;
         leftAtRef.current = null;
+      };
+      // Lama keluar diukur di sini dan ikut dikirim: bila konfirmasi baru
+      // sampai setelah masa tenggang karena koneksi, server tetap memakai
+      // lama keluar yang sebenarnya.
+      const settled = inApp
+        ? Promise.resolve(appPayload || null)
+        : sendAway("return", { away_seconds: elapsed }, { retry: true });
+      const slowTimer = inApp
+        ? null
+        : window.setTimeout(() => {
+            if (episode !== myEpisode) return;
+            release();
+            setAwayOpen(false);
+          }, RETURN_WAIT_MS);
+
+      void settled.then((payload) => {
+        if (slowTimer) window.clearTimeout(slowTimer);
+        const isCurrent = episode === myEpisode;
+        const wasReleased = released;
+        if (isCurrent) release();
         if (!payload) {
-          setAwayOpen(false);
+          if (isCurrent) setAwayOpen(false);
           return;
         }
         const strikeBefore = strikeRef.current;
         const kicked = applyViolationPayload(payload);
-        if (kicked) return;
+        if (kicked || !isCurrent) return;
         const nextStrike = Number(payload.strike_count);
         const strikeIncreased =
           Number.isFinite(nextStrike) && nextStrike > strikeBefore;
         if (payload.recorded || strikeIncreased) {
-          if (Number.isFinite(nextStrike)) {
-            strikeRef.current = nextStrike;
-            setStrikeCount(nextStrike);
-          }
           setAwayPhase("recorded");
           setAwayRemaining(0);
           setAwayOpen(true);
           window.setTimeout(() => setAwayOpen(false), 1600);
           return;
         }
+        if (wasReleased) return;
         setAwayPhase("safe");
         setAwayOpen(true);
         window.setTimeout(() => setAwayOpen(false), 1100);
@@ -553,6 +612,7 @@ const ExamInterface = () => {
       });
       postToExamApp({ type: "exam:ready" });
       return () => {
+        disposed = true;
         window.clearInterval(timer);
         unsubscribe();
       };
@@ -569,6 +629,7 @@ const ExamInterface = () => {
     window.addEventListener("keydown", onKeyDown, true);
 
     return () => {
+      disposed = true;
       window.clearInterval(timer);
       documentEvents.forEach((name) =>
         document.removeEventListener(name, evaluateSurface),
@@ -588,7 +649,6 @@ const ExamInterface = () => {
   const [answers, setAnswers] = useState({});
   const [doubts, setDoubts] = useState({});
   const hasHydratedRef = useRef(false);
-  const debounceTimersRef = useRef({});
 
   useEffect(() => {
     setCurrentIndex(0);
@@ -609,102 +669,107 @@ const ExamInterface = () => {
   }, [examId]);
 
   // ---------------------------------------------------------------------
-  // Penyimpanan jawaban ke server.
-  // Setiap jawaban juga disalin ke localStorage (synced=false) sebelum
-  // dikirim. Pengiriman per soal berurutan (respons lama tidak menimpa
-  // jawaban baru), dan jawaban yang gagal terkirim dicoba ulang berkala
-  // dari salinan lokal, sehingga tampilan "terjawab" selalu berujung
-  // tersimpan di database selama koneksi pulih.
+  // Penyimpanan jawaban.
+  // Setiap perubahan dicatat dulu di perangkat (localAnswers, dengan nomor
+  // urut), lalu dikirim berkelompok oleh useAnswerSync. Server mengabaikan
+  // kiriman yang lebih lama dari jawaban tersimpan, jadi kirim ulang aman.
+  // Salinan terikat ke sesi ujian (attempt_id): bila pengawas mengulang
+  // ujian, salinan sesi lama tidak ikut terkirim.
   // ---------------------------------------------------------------------
-  const answersRef = useRef({});
-  const syncQueueRef = useRef({});
-  const syncStoppedRef = useRef(false);
-  const [unsyncedCount, setUnsyncedCount] = useState(0);
   const studentId = user?.id;
+  const attemptId = Number(examInfo?.session?.attempt_id) || null;
+  const [syncNotice, setSyncNotice] = useState(null);
 
   useEffect(() => {
-    answersRef.current = answers;
-  }, [answers]);
+    pruneLocalAnswers();
+  }, []);
 
-  const refreshUnsyncedCount = useCallback(() => {
-    setUnsyncedCount(
-      listLocalAnswers(studentId, examId).filter((row) => !row.synced).length,
+  const localMeta = useMemo(
+    () => ({
+      exam: {
+        id: examInfo?.id || examId,
+        name: examName,
+        subject_name: examInfo?.subject_name || null,
+      },
+      student: {
+        id: user?.id,
+        name: user?.full_name || null,
+        nis: user?.nis || null,
+        class_name: user?.class_name || null,
+      },
+    }),
+    [
+      examId,
+      examInfo?.id,
+      examInfo?.subject_name,
+      examName,
+      user?.id,
+      user?.full_name,
+      user?.nis,
+      user?.class_name,
+    ],
+  );
+
+  const handleAttemptChanged = useCallback(() => {
+    setSyncNotice(
+      "Sesi ujian ini sudah diulang oleh pengawas. Muat ulang halaman untuk memulai sesi baru.",
     );
-  }, [studentId, examId]);
+  }, []);
 
-  const sendAnswerNow = useCallback(
-    async (questionId, value) => {
-      await saveAnswer({
-        exam_id: examId,
-        question_id: questionId,
-        answer: value,
-      }).unwrap();
-      markLocalAnswerSynced(studentId, examId, questionId, value);
-    },
-    [examId, saveAnswer, studentId],
-  );
+  const handleSyncBlocked = useCallback((data) => {
+    // Dikeluarkan karena pelanggaran ditangani alur pelanggaran.
+    if (data?.status === "pelanggaran") return;
+    setSyncNotice(
+      data?.message ||
+        "Jawaban belum bisa disimpan ke server. Jawaban tetap tersimpan di perangkat ini; hubungi pengawas.",
+    );
+  }, []);
 
-  const queueAnswerSync = useCallback(
-    (questionId, value) => {
-      if (!examId || syncStoppedRef.current) return Promise.resolve(false);
-      const queue = syncQueueRef.current;
-      const entry = queue[questionId] || (queue[questionId] = {});
-      entry.pending = { value };
-      if (entry.running) return entry.running;
-      entry.running = (async () => {
-        let ok = true;
-        while (entry.pending) {
-          const next = entry.pending.value;
-          entry.pending = null;
-          try {
-            await sendAnswerNow(questionId, next);
-            ok = true;
-          } catch (error) {
-            ok = false;
-            // 403: status ujian tidak lagi "mengerjakan" (selesai, dikeluarkan,
-            // izin). Berhenti mencoba; salinan lokal tetap ada.
-            if (error?.status === 403) syncStoppedRef.current = true;
-            break;
-          }
-        }
-        entry.running = null;
-        refreshUnsyncedCount();
-        return ok;
-      })();
-      return entry.running;
-    },
-    [examId, refreshUnsyncedCount, sendAnswerNow],
-  );
-
-  const retryUnsyncedAnswers = useCallback(() => {
-    if (!examId || syncStoppedRef.current || finishLockRef.current) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    listLocalAnswers(studentId, examId)
-      .filter((row) => !row.synced)
-      .forEach((row) => {
-        if (!syncQueueRef.current[row.question_id]?.running) {
-          void queueAnswerSync(row.question_id, row.answer);
-        }
-      });
-  }, [examId, queueAnswerSync, studentId]);
+  const {
+    pendingCount: unsyncedCount,
+    refreshCount: refreshUnsyncedCount,
+    schedule: scheduleSync,
+    flush: flushSync,
+    drain: drainSync,
+    resume: resumeSync,
+    sendKeepalive,
+  } = useAnswerSync({
+    examId,
+    studentId,
+    attemptId,
+    enabled: isCountdownReady && Boolean(attemptId),
+    onAttemptChanged: handleAttemptChanged,
+    onBlocked: handleSyncBlocked,
+  });
 
   useEffect(() => {
-    syncStoppedRef.current = false;
-    syncQueueRef.current = {};
-  }, [examId]);
+    pendingCountRef.current = unsyncedCount;
+  }, [unsyncedCount]);
 
   useEffect(() => {
-    if (!isCountdownReady) return undefined;
-    const timer = window.setInterval(retryUnsyncedAnswers, ANSWER_RETRY_INTERVAL_MS);
-    window.addEventListener("online", retryUnsyncedAnswers);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("online", retryUnsyncedAnswers);
-    };
-  }, [isCountdownReady, retryUnsyncedAnswers]);
+    if (
+      !Array.isArray(savedAnswers) ||
+      !attemptId ||
+      !studentId ||
+      hasHydratedRef.current
+    ) {
+      return;
+    }
+    const { reset } = openAttemptStore({
+      studentId,
+      examId,
+      attemptId,
+      ...localMeta,
+    });
+    if (reset) {
+      message.info(
+        "Ujian ini diulang pengawas. Jawaban sesi sebelumnya di perangkat ini tidak dikirim.",
+      );
+    }
+    // Perubahan tertunda yang sudah kalah baru dari server (mis. dari
+    // perangkat lain) tidak dipakai.
+    reconcileWithServer(studentId, examId, savedAnswers);
 
-  useEffect(() => {
-    if (!Array.isArray(savedAnswers) || hasHydratedRef.current) return;
     const nextAnswers = {};
     const nextDoubts = {};
     savedAnswers.forEach((row) => {
@@ -715,39 +780,46 @@ const ExamInterface = () => {
         nextDoubts[row.question_id] = true;
       }
     });
-    // Jawaban yang dipilih di perangkat ini tetapi belum sampai ke server
-    // (mis. koneksi putus lalu halaman dimuat ulang) lebih baru dari data
-    // server: tampilkan dan kirim ulang.
-    const pendingLocal = listLocalAnswers(studentId, examId).filter(
-      (row) => !row.synced,
-    );
-    pendingLocal.forEach((row) => {
-      nextAnswers[row.question_id] = row.answer;
+    // Perubahan di perangkat ini yang belum sampai ke server lebih baru:
+    // tampilkan dan kirim.
+    listPendingAnswers(studentId, examId).forEach((row) => {
+      if (Object.prototype.hasOwnProperty.call(row, "answer")) {
+        nextAnswers[row.question_id] = row.answer;
+      }
+      if (Object.prototype.hasOwnProperty.call(row, "is_doubt")) {
+        nextDoubts[row.question_id] = Boolean(row.is_doubt);
+      }
     });
     setAnswers(nextAnswers);
     setDoubts(nextDoubts);
     hasHydratedRef.current = true;
     refreshUnsyncedCount();
-    pendingLocal.forEach((row) => void queueAnswerSync(row.question_id, row.answer));
-  }, [savedAnswers, studentId, examId, queueAnswerSync, refreshUnsyncedCount]);
+    void flushSync();
+  }, [
+    savedAnswers,
+    attemptId,
+    studentId,
+    examId,
+    localMeta,
+    refreshUnsyncedCount,
+    flushSync,
+  ]);
 
-  // Jawaban isian/uraian dikirim setelah siswa berhenti mengetik. Yang masih
-  // menunggu dikirim segera saat ujian diselesaikan atau halaman ditutup,
-  // bukan dibuang.
-  const flushDebouncedAnswers = useCallback(() => {
-    const timers = debounceTimersRef.current;
-    debounceTimersRef.current = {};
-    return Object.entries(timers).map(([questionId, entry]) => {
-      clearTimeout(entry.timer);
-      return queueAnswerSync(Number(questionId) || questionId, entry.value);
-    });
-  }, [queueAnswerSync]);
-
-  const flushRef = useRef(flushDebouncedAnswers);
+  // Halaman ditutup / disembunyikan / ditinggal: kirim yang tertunda dengan
+  // keepalive agar tetap sampai walau halaman sudah tidak ada.
   useEffect(() => {
-    flushRef.current = flushDebouncedAnswers;
-  }, [flushDebouncedAnswers]);
-  useEffect(() => () => void flushRef.current(), []);
+    const onPageHide = () => sendKeepalive();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") sendKeepalive();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+      sendKeepalive();
+    };
+  }, [sendKeepalive]);
 
   const getStatusForQuestion = useCallback(
     (questionId) => {
@@ -817,42 +889,22 @@ const ExamInterface = () => {
     }
   };
 
-  const localMeta = {
-    studentId: user?.id,
-    exam: {
-      id: examInfo?.id || examId,
-      name: examName,
-      subject_name: examInfo?.subject_name || null,
-    },
-    student: {
-      id: user?.id,
-      name: user?.full_name || null,
-      nis: user?.nis || null,
-      class_name: user?.class_name || null,
-    },
-  };
-
-
   const handleToggleDoubt = () => {
     if (!currentQuestion) return;
     const nextValue = !doubts[currentQuestion.id];
-    saveLocalAnswer({
-      ...localMeta,
-      question: currentQuestion,
-      number: currentIndex + 1,
-      isDoubt: nextValue,
-    });
     setDoubts((prev) => ({
       ...prev,
       [currentQuestion.id]: nextValue,
     }));
-    if (examId) {
-      saveAnswer({
-        exam_id: examId,
-        question_id: currentQuestion.id,
-        is_doubt: nextValue,
-      });
-    }
+    recordLocalAnswer({
+      studentId,
+      examId,
+      question: currentQuestion,
+      number: currentIndex + 1,
+      isDoubt: nextValue,
+    });
+    refreshUnsyncedCount();
+    scheduleSync(SYNC_DELAY_CHOICE_MS);
   };
 
   const handleAnswerChange = (value) => {
@@ -862,140 +914,93 @@ const ExamInterface = () => {
       ...prev,
       [questionId]: value,
     }));
-    saveLocalAnswer({
-      ...localMeta,
+    recordLocalAnswer({
+      studentId,
+      examId,
       question: currentQuestion,
       number: currentIndex + 1,
       answer: value,
     });
-    if (!examId) return;
+    refreshUnsyncedCount();
     const isTextAnswer = [3, 4].includes(Number(currentQuestion.q_type));
-    if (isTextAnswer) {
-      const pending = debounceTimersRef.current[questionId];
-      if (pending) clearTimeout(pending.timer);
-      debounceTimersRef.current[questionId] = {
-        value,
-        timer: setTimeout(() => {
-          delete debounceTimersRef.current[questionId];
-          void queueAnswerSync(questionId, value);
-        }, 500),
-      };
-    } else {
-      void queueAnswerSync(questionId, value);
-    }
+    scheduleSync(isTextAnswer ? SYNC_DELAY_TEXT_MS : SYNC_DELAY_CHOICE_MS);
   };
 
   // ---------------------------------------------------------------------
-  // Selesaikan ujian: pastikan semua jawaban di perangkat sudah ada di
-  // database sebelum status ujian ditutup. Prosesnya tampil ke siswa.
+  // Selesaikan ujian: jawaban yang masih tertunda di perangkat dikirim
+  // bersama permintaan selesai, dan server menyimpan lalu menutup ujian
+  // dalam satu transaksi. Jawaban yang tiba setelah waktu + masa tenggang
+  // menjadi jawaban susulan yang diputuskan guru.
   // ---------------------------------------------------------------------
   const [finishFlow, setFinishFlow] = useState(null);
 
   const runFinish = useCallback(
-    async ({ auto = false, force = false } = {}) => {
+    async ({ auto = false } = {}) => {
       if (!examId || finishLockRef.current) return;
       finishLockRef.current = true;
-      const questionIds = new Set(questions.map((question) => String(question.id)));
-      const base = { auto, step: 0, sent: 0, total: 0, missing: 0, error: null };
+      const base = { auto, step: 0, total: 0, late: 0, error: null };
       setFinishFlow(base);
 
       try {
-        // 1. Kirim yang masih tertunda, lalu baca jawaban di server.
-        await Promise.allSettled([
-          ...flushDebouncedAnswers(),
-          ...Object.values(syncQueueRef.current)
-            .map((entry) => entry.running)
-            .filter(Boolean),
-        ]);
-        const serverRows = (await refetchSavedAnswers().unwrap()) || [];
-        const serverMap = new Map(
-          serverRows.map((row) => [String(row.question_id), row.answer_json]),
-        );
+        // 1. Tunggu kiriman yang sedang berjalan; kiriman berkala berhenti.
+        await drainSync();
+        const pending = listPendingAnswers(studentId, examId);
 
-        // Jawaban di perangkat: salinan localStorage, lalu jawaban di layar
-        // (paling baru; juga menutup kasus penyimpanan lokal gagal).
-        const deviceAnswers = new Map();
-        listLocalAnswers(studentId, examId).forEach((row) => {
-          deviceAnswers.set(String(row.question_id), row.answer);
-        });
-        Object.entries(answersRef.current).forEach(([questionId, value]) => {
-          if (hasAnswerValue(value)) deviceAnswers.set(String(questionId), value);
-        });
+        // 2. Kirim sisa jawaban + tutup ujian.
+        setFinishFlow({ ...base, step: 1, total: pending.length });
+        const response = await finishExam({
+          exam_id: examId,
+          ...(attemptId ? { attempt_id: attemptId } : {}),
+          answers: pending,
+        }).unwrap();
+        applySyncResults(studentId, examId, response?.results || []);
+        const late = Number(response?.counts?.late) || 0;
 
-        const toSend = [...deviceAnswers.entries()].filter(
-          ([questionId, value]) =>
-            questionIds.has(questionId) &&
-            (!hasAnswerValue(serverMap.get(questionId)) ||
-              !isSameAnswer(serverMap.get(questionId), value)),
-        );
-
-        // 2. Kirim jawaban yang belum ada / berbeda di server.
-        setFinishFlow({ ...base, step: 1, total: toSend.length });
-        let sent = 0;
-        for (const [questionId, value] of toSend) {
-          try {
-            await sendAnswerNow(Number(questionId), value);
-          } catch {
-            // dihitung ulang di langkah verifikasi
-          }
-          sent += 1;
-          setFinishFlow({ ...base, step: 1, total: toSend.length, sent });
-        }
-
-        // 3. Periksa ulang: setiap jawaban di perangkat harus ada di server.
-        setFinishFlow({ ...base, step: 2, total: toSend.length, sent });
-        const verifyRows = toSend.length
-          ? (await refetchSavedAnswers().unwrap()) || []
-          : serverRows;
-        const verified = new Set(
-          verifyRows
-            .filter((row) => hasAnswerValue(row.answer_json))
-            .map((row) => String(row.question_id)),
-        );
-        const missing = [...deviceAnswers.keys()].filter(
-          (questionId) => questionIds.has(questionId) && !verified.has(questionId),
-        ).length;
-
-        if (missing > 0 && !auto && !force) {
-          setFinishFlow({
-            ...base,
-            step: 2,
-            total: toSend.length,
-            sent,
-            missing,
-            error: `${missing} jawaban belum tersimpan di server. Periksa koneksi internet lalu coba lagi.`,
-          });
-          finishLockRef.current = false;
-          refreshUnsyncedCount();
-          return;
-        }
-
-        // 4. Tutup ujian.
-        setFinishFlow({ ...base, step: 3, total: toSend.length, sent, missing });
-        await finishExam({ exam_id: examId }).unwrap();
+        // Salinan di perangkat tetap ada agar siswa bisa mengunduh
+        // jawabannya dari daftar ujian; dibuang otomatis 3 hari setelah
+        // selesai (pruneLocalAnswers).
         markLocalExamFinished(studentId, examId);
-        setFinishFlow({ ...base, step: 4, total: toSend.length, sent, missing });
-        message.success("Ujian berhasil diselesaikan.");
-        window.setTimeout(() => leaveExamPage({ type: "exam:finished" }), 900);
+        refreshUnsyncedCount();
+        setFinishFlow({
+          ...base,
+          step: FINISH_STEPS.length,
+          total: pending.length,
+          late,
+        });
+        message.success(
+          late > 0
+            ? `Ujian selesai. ${late} jawaban terkirim setelah waktu habis dan menunggu keputusan guru.`
+            : "Ujian berhasil diselesaikan.",
+        );
+        window.setTimeout(
+          () => leaveExamPage({ type: "exam:finished" }),
+          late > 0 ? 2500 : 900,
+        );
       } catch (error) {
         finishLockRef.current = false;
+        if (error?.status === 403 && error?.data?.status === "pelanggaran") {
+          setFinishFlow(null);
+          applyViolationPayload({ kicked: true });
+          return;
+        }
+        resumeSync();
         setFinishFlow((prev) => ({
           ...(prev || base),
           error:
             error?.data?.message ||
-            "Gagal terhubung ke server. Periksa koneksi internet lalu coba lagi.",
+            "Gagal terhubung ke server. Jawaban tetap tersimpan di perangkat ini; periksa koneksi internet lalu coba lagi.",
         }));
       }
     },
     [
+      applyViolationPayload,
+      attemptId,
+      drainSync,
       examId,
       finishExam,
-      flushDebouncedAnswers,
       leaveExamPage,
-      questions,
-      refetchSavedAnswers,
       refreshUnsyncedCount,
-      sendAnswerNow,
+      resumeSync,
       studentId,
     ],
   );
@@ -1112,7 +1117,7 @@ const ExamInterface = () => {
                       />
                       {unsyncedCount > 0 ? (
                         <Tag color="orange" icon={<CloudUpload size={12} />}>
-                          {unsyncedCount} jawaban belum tersimpan, dicoba ulang
+                          {unsyncedCount} jawaban belum terkirim, tersimpan di perangkat
                         </Tag>
                       ) : null}
                     </Space>
@@ -1167,6 +1172,27 @@ const ExamInterface = () => {
               </Col>
             </Row>
           </Card>
+
+          {syncNotice ? (
+            <Alert
+              type="warning"
+              showIcon
+              title={syncNotice}
+              action={
+                <Button
+                  size="small"
+                  icon={<Download size={14} />}
+                  onClick={() => {
+                    if (!downloadLocalAnswers(studentId, examId)) {
+                      message.error("Jawaban ujian ini tidak tersimpan di perangkat ini");
+                    }
+                  }}
+                >
+                  Unduh jawaban
+                </Button>
+              }
+            />
+          ) : null}
 
           <Row gutter={[16, 16]}>
             <Col xs={24} xl={6}>
@@ -1434,11 +1460,6 @@ const ExamInterface = () => {
               {!finishFlow.auto ? (
                 <Button onClick={() => setFinishFlow(null)}>Kembali ke soal</Button>
               ) : null}
-              {finishFlow.missing > 0 && !finishFlow.auto ? (
-                <Button danger onClick={() => runFinish({ force: true })}>
-                  Tetap selesaikan
-                </Button>
-              ) : null}
               <Button type="primary" onClick={() => runFinish({ auto: finishFlow.auto })}>
                 Coba lagi
               </Button>
@@ -1448,9 +1469,8 @@ const ExamInterface = () => {
       >
         {finishFlow?.step === -1 ? (
           <Text>
-            Setelah diselesaikan, jawaban tidak bisa diubah lagi. Sistem akan
-            memeriksa jawaban di server dan mengirim jawaban yang tersimpan di
-            perangkat ini bila ada yang belum masuk.
+            Setelah diselesaikan, jawaban tidak bisa diubah lagi. Jawaban yang
+            belum sampai ke server ikut dikirim sebelum ujian ditutup.
           </Text>
         ) : finishFlow ? (
           <Space vertical size={16} style={{ width: "100%" }}>
@@ -1470,21 +1490,15 @@ const ExamInterface = () => {
                 content:
                   index === 1 && finishFlow.step >= 1
                     ? finishFlow.total > 0
-                      ? `${finishFlow.sent} dari ${finishFlow.total} jawaban dikirim`
+                      ? `${finishFlow.total} jawaban dari perangkat ikut dikirim`
                       : "Semua jawaban sudah ada di server"
-                    : index === 2 && finishFlow.step > 2
-                      ? finishFlow.missing > 0
-                        ? `${finishFlow.missing} jawaban gagal tersimpan`
+                    : index === 2 && finishFlow.step >= FINISH_STEPS.length
+                      ? finishFlow.late > 0
+                        ? `${finishFlow.late} jawaban menjadi jawaban susulan`
                         : "Semua jawaban tersimpan"
                       : null,
               }))}
             />
-            {finishFlow.step === 1 && finishFlow.total > 0 ? (
-              <Progress
-                percent={Math.round((finishFlow.sent / finishFlow.total) * 100)}
-                size="small"
-              />
-            ) : null}
             {finishFlow.error ? (
               <Alert type="error" showIcon title={finishFlow.error} />
             ) : null}
