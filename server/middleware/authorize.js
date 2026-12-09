@@ -1,9 +1,24 @@
 import jwt from "jsonwebtoken";
 import pool from "../config/connection.js";
+import {
+  fetchTeacherAssignments,
+  parseAssignmentToken,
+} from "../utils/staffAssignment.js";
+import {
+  SESSION_ENDED_MESSAGE,
+  checkMobileSession,
+} from "../router/mobile/sessions.js";
+
+// Web mengirim cookie; aplikasi mobile mengirim Authorization: Bearer.
+const readToken = (req) => {
+  if (req.cookies?.token) return req.cookies.token;
+  const match = String(req.get("authorization") || "").match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
+};
 
 export const authorize = (...allowedRolesOrLevels) => {
   return async (req, res, next) => {
-    const { token } = req.cookies;
+    const token = readToken(req);
     let client;
 
     try {
@@ -19,6 +34,18 @@ export const authorize = (...allowedRolesOrLevels) => {
 
       // 3. Ambil koneksi DB setelah token valid
       client = await pool.connect();
+
+      // Token aplikasi mobile membawa sid: tolak bila sesinya sudah dicabut
+      // (logout, ganti kata sandi, akun nonaktif) atau kedaluwarsa.
+      if (decode.sid) {
+        const sessionValid = await checkMobileSession(client, {
+          sid: decode.sid,
+          userId: decode.id,
+        });
+        if (!sessionValid) {
+          return res.status(401).json({ message: SESSION_ENDED_MESSAGE });
+        }
+      }
 
       // 3. Query ke u_users DAN JOIN ke u_admin untuk ambil level
       // Kita gunakan LEFT JOIN agar user non-admin tetap bisa login
@@ -46,6 +73,21 @@ export const authorize = (...allowedRolesOrLevels) => {
       }
 
       const user = foundUser.rows[0];
+      if (user.role === "staff") {
+        const staffResult = await client.query(
+          `SELECT homebase_id, is_active FROM public.u_staff WHERE user_id = $1 LIMIT 1`,
+          [user.id],
+        );
+        const staff = staffResult.rows[0];
+        user.homebase_id = staff?.homebase_id || null;
+        if (!staff || staff.is_active === false) {
+          user.is_active = false;
+        }
+      }
+      user.assignments =
+        user.role === "teacher"
+          ? await fetchTeacherAssignments(client, user.id, user.homebase_id)
+          : [];
 
       // 5. Cek Status Aktif
       if (user.is_active === false) {
@@ -54,30 +96,31 @@ export const authorize = (...allowedRolesOrLevels) => {
           .json({ message: "Akun Anda telah dinonaktifkan" });
       }
 
-      // 6. Cek Role DAN Level
-      // Logika: Jika parameter kosong, semua boleh masuk.
-      // Jika ada parameter, user harus punya Role yang sesuai ATAU Level yang sesuai.
+      // 6. Cek Role, Level, atau penugasan wewenang
       if (allowedRolesOrLevels.length > 0) {
-        // A. Cek apakah Role utama user (student, teacher, admin) ada di daftar izin
-        const isRoleAllowed = allowedRolesOrLevels.includes(user.role);
+        const allowedAssignments = allowedRolesOrLevels
+          .map(parseAssignmentToken)
+          .filter(Boolean);
+        const plainAllowed = allowedRolesOrLevels.filter(
+          (item) => !parseAssignmentToken(item),
+        );
 
-        // B. Cek apakah Level admin (center, dll) ada di daftar izin
-        // (Hanya berlaku jika user adalah admin dan punya level)
+        const isRoleAllowed = plainAllowed.includes(user.role);
         const isLevelAllowed =
           user.role === "admin" &&
           user.admin_level &&
-          allowedRolesOrLevels.includes(user.admin_level);
+          plainAllowed.includes(user.admin_level);
+        const isAssignmentAllowed =
+          user.role === "teacher" &&
+          allowedAssignments.some((type) => user.assignments.includes(type));
 
-        // Jika Role tidak cocok DAN Level juga tidak cocok, maka tolak
-        if (!isRoleAllowed && !isLevelAllowed) {
+        if (!isRoleAllowed && !isLevelAllowed && !isAssignmentAllowed) {
           return res.status(403).json({
             message: `Akses dilarang. Membutuhkan hak akses: ${allowedRolesOrLevels.join(", ")}`,
           });
         }
       }
 
-      // 7. Attach user ke request object
-      // req.user sekarang punya properti .role dan .admin_level
       req.user = user;
       next();
     } catch (error) {
