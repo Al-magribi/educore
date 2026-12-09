@@ -613,6 +613,7 @@ router.get(
           percaya_diri: 0,
           teacher_note: "",
           average_score: 0,
+          has_record: false,
           _matched: false,
         });
       }
@@ -628,6 +629,7 @@ router.get(
       entry.percaya_diri = row.percaya_diri ?? 0;
       entry.teacher_note = row.teacher_note || "";
       entry.average_score = row.average_score ?? 0;
+      entry.has_record = true;
       entry._matched = true;
     }
 
@@ -1322,7 +1324,25 @@ router.post(
       ],
     );
 
+    const isBlankAttitude = (item) =>
+      ["kinerja", "kedisiplinan", "keaktifan", "percaya_diri"].every(
+        (key) => normalizeScoreNullable(item[key]) == null,
+      ) && !String(item.teacher_note || "").trim();
+
     for (const item of items) {
+      // Baris yang dikosongkan guru cukup dihapus, jangan disimpan sebagai 0.
+      if (!item.student_id || isBlankAttitude(item)) continue;
+      const aspects = ["kinerja", "kedisiplinan", "keaktifan", "percaya_diri"];
+      if (
+        aspects.some((key) => {
+          const value = normalizeScoreNullable(item[key]);
+          return value != null && (value < 0 || value > 100);
+        })
+      ) {
+        throw Object.assign(new Error("Nilai sikap harus 0 sampai 100."), {
+          statusCode: 400,
+        });
+      }
       await client.query(
         `INSERT INTO lms.l_score_attitude (
            student_id,
@@ -3579,6 +3599,277 @@ router.post(
         column_label: "Nilai Ujian Akhir",
         synced_count: insertedCount,
         skipped_count: scorePayload.total_students - insertedCount,
+      },
+    });
+  }),
+);
+
+// ==========================================
+// SAVE Formatif / Sumatif (satu transaksi)
+// ------------------------------------------
+// Dipakai input manual dan impor Excel. Kolom lama dikenali dari `type`;
+// bulan, bab, sumber ujian, dan tanggalnya dipertahankan apa adanya, jadi
+// kolom yang babnya sudah dihapus tetap bisa diubah. Kolom baru cukup
+// membawa `date` (YYYY-MM-DD) dan `chapter_id`; kode kolomnya dibuat server.
+// score null = hapus nilai siswa itu di kolom tersebut.
+// ==========================================
+const SCORE_KINDS = {
+  formative: {
+    table: "lms.l_score_formative",
+    label: "formatif",
+    requireChapter: true,
+  },
+  summative: {
+    table: "lms.l_score_summative",
+    label: "sumatif",
+    requireChapter: false,
+  },
+};
+
+const gradingError = (message, statusCode = 400) =>
+  Object.assign(new Error(message), { statusCode });
+
+const parseScoreInput = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const numberValue = Number(value);
+  if (!Number.isFinite(numberValue) || numberValue < 0 || numberValue > 100) {
+    throw gradingError("Nilai harus berupa angka 0 sampai 100.");
+  }
+  return Math.round(numberValue);
+};
+
+router.post(
+  "/grading/scores/save",
+  authorize("satuan", "teacher"),
+  withTransaction(async (req, res, client) => {
+    const { id: userId, role, homebase_id } = req.user;
+    const { kind, subject_id, class_id, teacher_id, columns } = req.body || {};
+    const config = SCORE_KINDS[kind];
+
+    if (!config) throw gradingError("Jenis nilai tidak dikenal.");
+    if (!subject_id || !class_id) {
+      throw gradingError("Mata pelajaran dan kelas wajib dipilih.");
+    }
+    if (!Array.isArray(columns) || columns.length === 0) {
+      throw gradingError("Belum ada nilai yang perlu disimpan.");
+    }
+
+    const access = await assertGradingClassAccess({
+      pool: client,
+      role,
+      userId,
+      homebaseId: homebase_id,
+      subjectId: subject_id,
+      classId: class_id,
+    });
+    if (!access.ok) {
+      throw gradingError(
+        access.message === "Forbidden"
+          ? "Anda tidak tercatat mengampu mapel ini di kelas tersebut."
+          : access.message,
+        access.status,
+      );
+    }
+
+    const effectiveTeacherId = await resolveEffectiveTeacherId({
+      pool: client,
+      role,
+      userId,
+      teacherId: teacher_id,
+      subjectId: subject_id,
+      classId: class_id,
+      homebaseId: homebase_id,
+    });
+    if (!effectiveTeacherId) {
+      throw gradingError("Guru pengampu kelas ini belum dapat ditentukan.");
+    }
+
+    const activePeriode = await ensureActivePeriode(
+      client,
+      access.classHomebaseId || homebase_id,
+    );
+    if (!activePeriode) throw gradingError("Periode aktif belum diatur.");
+
+    const enrolledResult = await client.query(
+      `SELECT student_id
+       FROM u_class_enrollments
+       WHERE class_id = $1 AND periode_id = $2`,
+      [class_id, activePeriode.id],
+    );
+    const enrolledIds = new Set(
+      enrolledResult.rows.map((row) => Number(row.student_id)),
+    );
+
+    const isFormative = kind === "formative";
+    const scopeParams = [
+      subject_id,
+      class_id,
+      activePeriode.id,
+      effectiveTeacherId,
+    ];
+    let savedCount = 0;
+    let removedCount = 0;
+    const created = [];
+
+    for (const [columnIndex, column] of columns.entries()) {
+      const scoreMap = new Map();
+      for (const item of Array.isArray(column?.scores) ? column.scores : []) {
+        const studentId = Number(item?.student_id);
+        if (!enrolledIds.has(studentId)) continue;
+        scoreMap.set(studentId, parseScoreInput(item?.score));
+      }
+      if (!scoreMap.size) continue;
+
+      const existingType = String(column?.type || "").trim();
+      let slot;
+
+      if (existingType) {
+        const metaResult = await client.query(
+          `SELECT month, semester, chapter_id, exam_id, created_at
+           FROM ${config.table}
+           WHERE subject_id = $1
+             AND class_id = $2
+             AND periode_id = $3
+             AND teacher_id = $4
+             AND type = $5
+           ORDER BY (created_at IS NULL), id ASC
+           LIMIT 1`,
+          [...scopeParams, existingType],
+        );
+        if (!metaResult.rowCount) {
+          throw gradingError(
+            `Kolom nilai ${config.label} sudah dihapus. Muat ulang halaman lalu coba lagi.`,
+            409,
+          );
+        }
+        slot = { ...metaResult.rows[0], type: existingType };
+
+        const deleteResult = await client.query(
+          `DELETE FROM ${config.table}
+           WHERE subject_id = $1
+             AND class_id = $2
+             AND periode_id = $3
+             AND teacher_id = $4
+             AND type = $5
+             AND student_id = ANY($6::int[])`,
+          [...scopeParams, existingType, Array.from(scoreMap.keys())],
+        );
+        removedCount += deleteResult.rowCount || 0;
+      } else {
+        const hasScore = Array.from(scoreMap.values()).some(
+          (value) => value != null,
+        );
+        if (!hasScore) continue;
+
+        const dateValue = String(column?.date || "").trim();
+        const dateMatch = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!dateMatch) {
+          throw gradingError("Tanggal penilaian baru wajib diisi.");
+        }
+        const monthNumber = Number(dateMatch[2]);
+        const monthName = normalizeMonthLabel(String(monthNumber));
+
+        const chapterId = normalizeOptionalChapterId(column?.chapter_id);
+        if (config.requireChapter && !chapterId) {
+          throw gradingError("Bab wajib dipilih untuk nilai formatif baru.");
+        }
+        if (chapterId) {
+          const chapterResult = await client.query(
+            `SELECT 1 FROM lms.l_chapter WHERE id = $1 AND subject_id = $2`,
+            [chapterId, subject_id],
+          );
+          if (!chapterResult.rowCount) {
+            throw gradingError("Bab yang dipilih tidak ditemukan pada mapel ini.");
+          }
+        }
+
+        const resolveNext = isFormative
+          ? resolveNextFormativeSubchapterId
+          : resolveNextSummativeSubchapterId;
+        const nextSubId = await resolveNext({
+          pool: client,
+          subjectId: subject_id,
+          classId: class_id,
+          chapterId,
+          teacherId: effectiveTeacherId,
+          periodeId: activePeriode.id,
+          month: monthName,
+        });
+        const type = isFormative
+          ? buildFormativeType(monthName, chapterId, nextSubId)
+          : buildSummativeType(monthName, chapterId, nextSubId);
+
+        slot = {
+          month: monthName,
+          semester: monthNumber >= 7 ? 1 : 2,
+          chapter_id: chapterId,
+          exam_id: null,
+          created_at: `${dateValue} 00:00:00`,
+          type,
+        };
+        created.push({ index: columnIndex, type });
+      }
+
+      for (const [studentId, score] of scoreMap) {
+        if (score == null) continue;
+        if (isFormative) {
+          await client.query(
+            `INSERT INTO lms.l_score_formative (
+               periode_id, semester, month, class_id, student_id, teacher_id,
+               subject_id, chapter_id, type, score, exam_id, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            [
+              activePeriode.id,
+              slot.semester,
+              slot.month,
+              class_id,
+              studentId,
+              effectiveTeacherId,
+              subject_id,
+              slot.chapter_id,
+              slot.type,
+              score,
+              slot.exam_id,
+              slot.created_at,
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO lms.l_score_summative (
+               periode_id, semester, month, class_id, student_id, teacher_id,
+               subject_id, chapter_id, type, score_written, score_skill,
+               final_score, exam_id, created_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12, $13)`,
+            [
+              activePeriode.id,
+              slot.semester,
+              slot.month,
+              class_id,
+              studentId,
+              effectiveTeacherId,
+              subject_id,
+              slot.chapter_id,
+              slot.type,
+              score,
+              score,
+              slot.exam_id,
+              slot.created_at,
+            ],
+          );
+        }
+        savedCount += 1;
+      }
+    }
+
+    return res.json({
+      status: "success",
+      message: `Nilai ${config.label} berhasil disimpan.`,
+      data: {
+        saved_count: savedCount,
+        removed_count: removedCount,
+        created,
       },
     });
   }),

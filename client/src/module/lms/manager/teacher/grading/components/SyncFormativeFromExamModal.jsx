@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Alert,
   Button,
@@ -102,13 +102,13 @@ const SyncFormativeFromExamModal = ({
       ? isSyncingSummative
       : isSyncingFormative;
 
-  useEffect(() => {
-    if (!open) {
-      setSearch("");
-      setSelectedExamId(null);
-      setStep("pick");
-    }
-  }, [open]);
+  // Reset pilihan saat modal ditutup (bukan lewat effect agar tidak render berantai).
+  const handleClose = () => {
+    setSearch("");
+    setSelectedExamId(null);
+    setStep("pick");
+    onClose?.();
+  };
 
   const exams = useMemo(() => examsRes?.data?.exams || [], [examsRes]);
   const filteredExams = useMemo(() => {
@@ -196,7 +196,7 @@ const SyncFormativeFromExamModal = ({
       if (onSynced) {
         await onSynced(res?.data);
       }
-      onClose?.();
+      handleClose();
     } catch (error) {
       message.error(
         error?.data?.message || `Gagal sync nilai ${meta.label}.`,
@@ -311,7 +311,7 @@ const SyncFormativeFromExamModal = ({
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={handleClose}
       title={`Sync Nilai ${meta.title} dari Jadwal Ujian`}
       width={780}
       destroyOnHidden
@@ -320,7 +320,7 @@ const SyncFormativeFromExamModal = ({
           <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
             <Button onClick={() => setStep("pick")}>Kembali</Button>
             <Space wrap>
-              <Button onClick={onClose}>Batal</Button>
+              <Button onClick={handleClose}>Batal</Button>
               <Button
                 type="primary"
                 icon={<RefreshCw size={14} />}
@@ -336,7 +336,7 @@ const SyncFormativeFromExamModal = ({
           </Flex>
         ) : (
           <Flex justify="end">
-            <Button onClick={onClose}>Tutup</Button>
+            <Button onClick={handleClose}>Tutup</Button>
           </Flex>
         )
       }

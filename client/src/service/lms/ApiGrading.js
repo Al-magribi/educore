@@ -105,6 +105,15 @@ export const ApiGrading = createApi({
       }),
       invalidatesTags: ["GradingSummative"],
     }),
+    saveGradingScores: builder.mutation({
+      query: (body) => ({
+        url: "/scores/save",
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: (result, error, arg) =>
+        arg?.kind === "summative" ? ["GradingSummative"] : ["GradingFormative"],
+    }),
     submitGradingFinal: builder.mutation({
       query: (body) => ({
         url: "/final/submit",
@@ -213,6 +222,7 @@ export const {
   useSubmitGradingFormativeMutation,
   useGetGradingSummativeQuery,
   useSubmitGradingSummativeMutation,
+  useSaveGradingScoresMutation,
   useGetGradingFinalQuery,
   useSubmitGradingFinalMutation,
   useDeleteGradingFinalMutation,
