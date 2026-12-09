@@ -14,6 +14,7 @@ import {
   NotebookText,
   ArrowLeftRight,
   ShieldAlert,
+  Sheet,
   Warehouse,
 } from "lucide-react";
 import {
@@ -58,6 +59,13 @@ const tuMenu = () => ({
       icon: <Warehouse size={14} />,
     },
   ],
+});
+
+const legerMenu = (extra = {}) => ({
+  label: "Leger",
+  key: "/leger",
+  icon: <Sheet size={14} />,
+  ...extra,
 });
 
 const centerLmsMenu = () => [
@@ -110,6 +118,7 @@ const adminLmsMenu = () => [
         key: "/manajemen-presensi",
         icon: <ListCheck size={14} />,
       },
+      legerMenu(),
     ].filter(Boolean),
   },
   {
@@ -194,6 +203,12 @@ const teacherLmsMenu = ({
             icon: <ListCheck size={14} />,
           }
         : null,
+      // Leger: kurikulum melihat semua kelas, wali kelas hanya kelasnya.
+      canKurikulum
+        ? legerMenu()
+        : includeDuty
+          ? legerMenu({ requiresHomeroom: true })
+          : null,
     ].filter(Boolean),
   };
 

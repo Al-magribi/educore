@@ -48,6 +48,7 @@ const TeachingModuleMonitoring = lazyMuse(
 const ParentDash = lazyMuse(
   () => import("../../module/parent/dashboard/ParentDash"),
 );
+const Leger = lazyMuse(() => import("../../module/lms/leger/Leger"));
 const AcademicReport = lazyMuse(
   () => import("../../module/lms/report/AcademicReport"),
 );
@@ -110,6 +111,15 @@ const renderLmsRoutes = ({ LazyRoute }) => (
       element={createElement(LazyRoute, {
         title: "Manajemen Presensi",
         Component: AttendanceConfig,
+      })}
+    />
+
+    {/* Admin satuan & kurikulum: semua kelas. Wali kelas: hanya kelasnya (dicek server). */}
+    <Route
+      path='/leger'
+      element={createElement(LazyRoute, {
+        title: "Leger",
+        Component: Leger,
       })}
     />
   </Route>
