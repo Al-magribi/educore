@@ -26,6 +26,9 @@ export const PUSH_RECEIPTS_QUEUE = "mobile.push_receipts";
 export const CLEANUP_QUEUE = "mobile.cleanup";
 
 const RETRY_OPTIONS = { retryLimit: 3, retryDelay: 30, retryBackoff: true };
+// Bawaan pg-boss satu job per 2 detik: terlalu lambat saat satu sekolah tap
+// bersamaan. Ambil banyak job sekaligus.
+const SEND_WORK_OPTIONS = { batchSize: 200, pollingIntervalSeconds: 1 };
 // Expo menyarankan cek receipt sekitar 15 menit setelah kirim.
 const RECEIPT_DELAY_SECONDS = 15 * 60;
 
@@ -160,13 +163,8 @@ const buildMessages = async (notificationIds) => {
   }));
 };
 
-const processSendJob = async (job, boss) => {
-  const fromRetry = Array.isArray(job.data?.messages);
-  const messages = fromRetry
-    ? job.data.messages
-    : await buildMessages((job.data?.notification_ids || []).map(Number));
-  if (messages.length === 0) return;
-
+/** Kirim semua pesan. `failed`: batch yang belum terkirim dan aman diulang. */
+const deliver = async (messages) => {
   const failed = [];
   const tickets = [];
   const gone = [];
@@ -176,8 +174,10 @@ const processSendJob = async (job, boss) => {
     try {
       results = await sendExpoMessages(batch);
     } catch (error) {
-      if (!(error instanceof TransientPushError)) throw error;
-      failed.push(...batch);
+      if (!(error instanceof TransientPushError)) {
+        console.error("[mobile] Expo menolak batch notifikasi", error);
+      }
+      failed.push(batch);
       continue;
     }
     results.forEach((result, index) => {
@@ -186,24 +186,67 @@ const processSendJob = async (job, boss) => {
       else if (isDeviceGone(result)) gone.push(token);
     });
   }
+  return { failed, tickets, gone };
+};
 
-  await deactivateTokens(gone);
-
-  if (tickets.length > 0) {
-    await boss.send(
-      PUSH_RECEIPTS_QUEUE,
-      { tickets },
-      { ...RETRY_OPTIONS, startAfter: RECEIPT_DELAY_SECONDS },
-    );
-  }
-
-  if (failed.length > 0) {
-    // Job retry pg-boss mengulang seluruh job. Agar perangkat yang sudah
-    // terkirim tidak dapat dua kali, batch yang gagal diantrekan tersendiri.
-    if (fromRetry && failed.length === messages.length) {
-      throw new Error(`Gagal mengirim ${failed.length} notifikasi ke Expo.`);
+// Push sudah terkirim: error di sini tidak boleh dilempar, karena retry job
+// akan mengirim notifikasi yang sama dua kali.
+const recordDelivery = async ({ tickets, gone }, boss) => {
+  try {
+    await deactivateTokens(gone);
+    for (const batch of chunk(tickets, RECEIPT_BATCH_SIZE)) {
+      await boss.send(
+        PUSH_RECEIPTS_QUEUE,
+        { tickets: batch },
+        { ...RETRY_OPTIONS, startAfter: RECEIPT_DELAY_SECONDS },
+      );
     }
-    await boss.send(PUSH_SEND_QUEUE, { messages: failed }, RETRY_OPTIONS);
+  } catch (error) {
+    console.error("[mobile] gagal mencatat hasil pengiriman push", error);
+  }
+};
+
+// Job baru digabung supaya satu request ke Expo memuat hingga 100 pesan.
+const sendNewJobs = async (jobs, boss) => {
+  const ids = jobs.flatMap((job) => job.data?.notification_ids || []).map(Number);
+  const messages = await buildMessages(ids);
+  if (messages.length === 0) return;
+
+  const result = await deliver(messages);
+  await recordDelivery(result, boss);
+  // Hanya batch yang gagal yang diulang, masing-masing sebagai job tersendiri.
+  for (const batch of result.failed) {
+    await boss
+      .send(PUSH_SEND_QUEUE, { messages: batch }, RETRY_OPTIONS)
+      .catch((error) => console.error("[mobile] gagal mengantrekan ulang push", error));
+  }
+};
+
+// Job ulang selalu berisi satu batch, jadi hasilnya terkirim semua atau gagal semua.
+const sendRetryJob = async (job, boss) => {
+  const result = await deliver(job.data.messages);
+  await recordDelivery(result, boss);
+  if (result.failed.length > 0) {
+    throw new Error(`Gagal mengirim ${job.data.messages.length} notifikasi ke Expo.`);
+  }
+};
+
+// pg-boss menggagalkan seluruh batch bila handler melempar error. Tandai gagal
+// per kelompok agar push yang sudah terkirim tidak ikut diulang.
+const processSendJobs = async (jobs, boss) => {
+  const attempt = async (group, run) => {
+    try {
+      await run();
+    } catch (error) {
+      console.error("[mobile] gagal mengirim push", error);
+      await boss.fail(PUSH_SEND_QUEUE, group.map((job) => job.id), error);
+    }
+  };
+  const isRetry = (job) => Array.isArray(job.data?.messages);
+  const newJobs = jobs.filter((job) => !isRetry(job));
+  if (newJobs.length > 0) await attempt(newJobs, () => sendNewJobs(newJobs, boss));
+  for (const job of jobs.filter(isRetry)) {
+    await attempt([job], () => sendRetryJob(job, boss));
   }
 };
 
@@ -249,7 +292,7 @@ export const startPushWorkers = () => {
   if (!workersPromise) {
     workersPromise = (async () => {
       const boss = await ensureQueues();
-      await boss.work(PUSH_SEND_QUEUE, forEachJob((job) => processSendJob(job, boss)));
+      await boss.work(PUSH_SEND_QUEUE, SEND_WORK_OPTIONS, (jobs) => processSendJobs(jobs, boss));
       await boss.work(PUSH_RECEIPTS_QUEUE, forEachJob(processReceiptsJob));
       await boss.work(CLEANUP_QUEUE, forEachJob(processCleanupJob));
       await boss.schedule(CLEANUP_QUEUE, "30 2 * * *", null, { tz: "Asia/Jakarta" });
