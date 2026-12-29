@@ -62,7 +62,7 @@
 
 #if ENABLE_W5500_ETHERNET
 #include <ETH.h>
-#if !defined(ETH_PHY_W5500)
+#if ESP_ARDUINO_VERSION_MAJOR < 3
 #error "ENABLE_W5500_ETHERNET=1 butuh esp32 board package v3.0.0+ (ETH_PHY_W5500). Update Board Manager, atau set ENABLE_W5500_ETHERNET 0 untuk WiFi saja."
 #endif
 #endif
@@ -145,7 +145,7 @@ const char* API_URL = "https://YOUR_SERVER_HOST:2310/api/lms/attendance/rfid/sca
 // Samakan dengan Code Device di LMS (tab Device RFID)
 const char* DEVICE_CODE = "RFID-GATE-HB-0008";
 const char* DEVICE_TOKEN = "PUT_DEVICE_API_TOKEN_HERE";
-const char* FIRMWARE_VERSION = "1.2.0";
+const char* FIRMWARE_VERSION = "1.3.0";
 
 // "gate"             -> absensi harian (datang/pulang)
 // "classroom"        -> absensi sesi guru (1 device boleh banyak kelas di LMS)
@@ -205,6 +205,11 @@ LiquidCrystal_I2C lcd(LCD_I2C_ADDR, LCD_COLS, LCD_ROWS);
 String lastUid = "";
 unsigned long lastScanMillis = 0;
 const unsigned long dedupeWindowMs = 2500;
+
+// Lama pesan sukses tampil sebelum kartu berikutnya bisa dibaca. Gerbang dibuat
+// singkat supaya antrean siswa cepat; kelas/ekstra perlu waktu membaca pesan.
+const unsigned long GATE_SUCCESS_DISPLAY_MS = 1000;
+const unsigned long SESSION_SUCCESS_DISPLAY_MS = 3000;
 
 bool isClassroomDevice() {
   return String(DEVICE_TYPE).equalsIgnoreCase("classroom");
@@ -1034,7 +1039,7 @@ void loop() {
       } else {
         buzzerSuccess();
       }
-      delay(3000);
+      delay(isAutoSessionDevice() ? SESSION_SUCCESS_DISPLAY_MS : GATE_SUCCESS_DISPLAY_MS);
     } else if (result.outcome == SCAN_OUTCOME_DUPLICATE) {
       Serial.printf("[RFID] Scan duplicate: %s\n", result.message.c_str());
       lcdShow(line1.c_str(), line2.c_str());
@@ -1061,7 +1066,9 @@ void loop() {
       delay(2000);
     }
     lastUid = uidHex;
-    lastScanMillis = now;
+    // Gerbang: hitung dari selesai proses, supaya kartu yang masih menempel tidak
+    // terkirim ulang saat balasan server lambat.
+    lastScanMillis = isAutoSessionDevice() ? now : millis();
     lcdShow("Tap Kartu", "");
   }
 

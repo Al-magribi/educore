@@ -20,6 +20,11 @@ const NOTIFY_QUEUE = "lms.mobile_attendance_notify";
 const START_AFTER_SECONDS = 3;
 // Koreksi berulang untuk siswa + tanggal yang sama: maksimal 1 push per 5 menit.
 const UPDATE_THROTTLE_SECONDS = 300;
+// Jam masuk/pulang: ratusan siswa tap hampir bersamaan. Bawaan pg-boss hanya
+// satu job per 2 detik, jadi ambil banyak job sekaligus.
+const WORK_OPTIONS = { batchSize: 100, pollingIntervalSeconds: 1 };
+// Batasi job paralel agar tidak menghabiskan koneksi database untuk scan RFID.
+const JOB_CONCURRENCY = 5;
 
 // ---------------------------------------------------------------------------
 // Pengaturan: saklar "Kirim notifikasi aplikasi" di konfigurasi absensi.
@@ -285,6 +290,23 @@ const handleDelete = async ({ rows }) => {
 
 const HANDLERS = { gate: handleGate, update: handleUpdate, delete: handleDelete };
 
+// pg-boss menggagalkan seluruh batch bila handler melempar error. Job yang gagal
+// ditandai sendiri supaya hanya job itu yang di-retry.
+const runJobs = async (boss, jobs) => {
+  const pending = [...jobs];
+  const runNext = async () => {
+    for (let job = pending.shift(); job; job = pending.shift()) {
+      try {
+        await HANDLERS[job.data?.kind]?.(job.data);
+      } catch (error) {
+        console.error("[mobile] gagal memproses notifikasi absensi", error);
+        await boss.fail(NOTIFY_QUEUE, job.id, error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: JOB_CONCURRENCY }, runNext));
+};
+
 let notifierPromise = null;
 
 /** Daftarkan antrean + worker sekali per proses. */
@@ -293,12 +315,7 @@ export const startMobileAttendanceNotifier = () => {
     notifierPromise = (async () => {
       const boss = await getPgBoss();
       await ensurePgBossQueue(boss, NOTIFY_QUEUE);
-      await boss.work(NOTIFY_QUEUE, async (jobs) => {
-        for (const job of Array.isArray(jobs) ? jobs : [jobs]) {
-          const handler = HANDLERS[job.data?.kind];
-          if (handler) await handler(job.data);
-        }
-      });
+      await boss.work(NOTIFY_QUEUE, WORK_OPTIONS, (jobs) => runJobs(boss, jobs));
       console.log(`[pg-boss] worker registered for queue "${NOTIFY_QUEUE}"`);
       return boss;
     })().catch((error) => {
