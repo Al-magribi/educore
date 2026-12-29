@@ -53,6 +53,10 @@ const AcademicReport = lazyMuse(
   () => import("../../module/lms/report/AcademicReport"),
 );
 
+const MobileAppDownload = lazyMuse(
+  () => import("../../module/lms/mobileApp/MobileAppDownload"),
+);
+
 // Attendace
 const AttendanceConfig = lazyMuse(
   () => import("../../module/lms/attendance/config/AttendanceConfig"),
@@ -268,6 +272,18 @@ const renderParentLmsRoutes = ({ LazyRoute }) => (
   </Route>
 );
 
+const renderMobileAppRoutes = ({ LazyRoute }) => (
+  <Route element={<RouteProtection allowedRoles={["student", "parent"]} />}>
+    <Route
+      path='/aplikasi-android'
+      element={createElement(LazyRoute, {
+        title: "Aplikasi Android",
+        Component: MobileAppDownload,
+      })}
+    />
+  </Route>
+);
+
 const renderTuRoutes = ({ LazyRoute }) => (
   <Route
     element={
@@ -352,6 +368,7 @@ const renderAllLmsRoutes = (context) => (
     {renderTeacherOnlyLmsRoutes(context)}
     {renderStudentLmsRoutes(context)}
     {renderParentLmsRoutes(context)}
+    {renderMobileAppRoutes(context)}
   </>
 );
 

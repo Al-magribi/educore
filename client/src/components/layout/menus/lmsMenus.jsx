@@ -15,6 +15,7 @@ import {
   ArrowLeftRight,
   ShieldAlert,
   Sheet,
+  Smartphone,
   Warehouse,
 } from "lucide-react";
 import {
@@ -225,6 +226,12 @@ const teacherLmsMenu = ({
   return nodes;
 };
 
+const mobileAppMenu = () => ({
+  label: "Aplikasi Android",
+  key: "/aplikasi-android",
+  icon: <Smartphone size={14} />,
+});
+
 const studentLmsMenu = () => [
   {
     label: "Mata Pelajaran",
@@ -242,6 +249,7 @@ const studentLmsMenu = () => [
     icon: <ClipboardList size={14} />,
     requiresAttendanceOfficer: true,
   },
+  mobileAppMenu(),
 ];
 
 const parentLmsMenu = () => [
@@ -255,6 +263,7 @@ const parentLmsMenu = () => [
     key: "/poin-anak",
     icon: <ShieldAlert size={14} />,
   },
+  mobileAppMenu(),
 ];
 
 const buildLmsMenus = (user = {}) => ({
