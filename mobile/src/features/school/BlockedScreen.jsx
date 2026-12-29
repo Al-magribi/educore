@@ -6,7 +6,7 @@ import { useDispatch } from "react-redux";
 
 import { spacing } from "../../theme/tokens";
 import { Button, EmptyState, Screen } from "../../ui";
-import { openPlayStore } from "../../utils/playStore";
+import { openAppUpdate } from "../../utils/appUpdate";
 import { signOut } from "../auth/session";
 
 export default function BlockedScreen({ blocked, onRetry }) {
@@ -22,7 +22,7 @@ export default function BlockedScreen({ blocked, onRetry }) {
       />
       <View style={styles.actions}>
         {updateRequired ? (
-          <Button title="Perbarui aplikasi" icon={Download} onPress={openPlayStore} block />
+          <Button title="Perbarui aplikasi" icon={Download} onPress={openAppUpdate} block />
         ) : (
           <Button
             title="Ganti sekolah"

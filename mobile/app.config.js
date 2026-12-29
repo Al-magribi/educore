@@ -9,12 +9,26 @@
 // Package id FINAL (disetujui 2026-11-28). Jangan diubah: mengganti package id
 // berarti aplikasi baru di Play Store (pengguna, rating, unduhan hilang).
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 const VARIANT = process.env.APP_VARIANT || "production";
 const IS_DEV = VARIANT === "development";
 
 const BASE_PACKAGE = "id.educore.app";
 const PACKAGE_SUFFIX = { development: ".dev", preview: ".preview" }[VARIANT] || "";
 const NAME_SUFFIX = { development: " (Dev)", preview: " (Preview)" }[VARIANT] || "";
+
+// Config Firebase (FCM) untuk push. Isinya bukan rahasia. Build gagal bila paketnya
+// tidak ada di file ini, jadi varian yang belum didaftarkan di Firebase dibangun
+// tanpa push (aplikasinya tetap jalan).
+const GOOGLE_SERVICES = "./google-services.json";
+const HAS_FIREBASE = JSON.parse(
+  readFileSync(join(__dirname, GOOGLE_SERVICES), "utf8"),
+).client.some(
+  ({ client_info: info }) =>
+    info.android_client_info.package_name === `${BASE_PACKAGE}${PACKAGE_SUFFIX}`,
+);
 
 // Warna dari palet brand (lihat src/theme/tokens.js). Config dibaca oleh Node,
 // jadi nilainya ditulis ulang di sini; samakan bila token berubah.
@@ -35,10 +49,7 @@ export default {
     platforms: ["android"],
     android: {
       package: `${BASE_PACKAGE}${PACKAGE_SUFFIX}`,
-      // Config Firebase (FCM) untuk push. Isinya bukan rahasia. Baru memuat paket
-      // .dev; build varian lain gagal bila paketnya belum ada di file ini. Setelah
-      // .preview dan production didaftarkan di Firebase, hapus syarat IS_DEV.
-      ...(IS_DEV && { googleServicesFile: "./google-services.json" }),
+      ...(HAS_FIREBASE && { googleServicesFile: GOOGLE_SERVICES }),
       adaptiveIcon: {
         backgroundColor: LOGO_BG,
         foregroundImage: "./assets/android-icon-foreground.png",

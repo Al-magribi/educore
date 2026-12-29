@@ -31,6 +31,18 @@ Varian dipilih lewat env `APP_VARIANT` (`development` | `preview` | kosong = pro
 
 Selalu `npx expo install <paket>` (bukan `npm install`) agar versinya cocok dengan SDK. Paket non-Expo yang ditolak karena konflik peer dependency biasanya butuh paket pasangannya dipasang lewat `npx expo install` lebih dulu.
 
+## Rilis APK (unduhan dari website)
+
+Menu "Aplikasi Android" di website dan tombol "Perbarui aplikasi" mengunduh `EduCore.apk` dari rilis GitHub **terbaru** di repo ini.
+
+1. Naikkan `version` di `app.config.js`, lalu `npm run build:apk`.
+2. Unduh APK hasil EAS (link-nya kedaluwarsa), beri nama persis `EduCore.apk`.
+3. Buat rilis GitHub baru dengan tag `android-v<version>` dan lampirkan APK itu. Jangan ditandai pre-release.
+
+- Push hanya aktif bila `id.educore.app` ada di `google-services.json` dan kunci FCM V1 diunggah ke EAS untuk paket itu.
+- Keystore rilis dikelola EAS dan **tidak boleh diganti**: APK dengan kunci lain tidak bisa memperbarui aplikasi yang sudah terpasang. Saat pindah ke Play Store, pakai kunci yang sama untuk Play App Signing.
+- Indonesia mewajibkan verifikasi developer Android sejak 30 September 2026: daftarkan `id.educore.app` + SHA-256 keystore di Android Developer Console, kalau tidak pemasangan APK bisa ditolak HP.
+
 ## Sebelum rilis pertama
 
 - [x] Package id final: `id.educore.app`

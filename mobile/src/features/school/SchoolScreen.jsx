@@ -18,7 +18,7 @@ import {
 } from "../../ui";
 import { ALLOW_INSECURE_SERVER, APP_VERSION } from "../../utils/appConfig";
 import { normalizeDomain } from "../../utils/normalizeDomain";
-import { openPlayStore } from "../../utils/playStore";
+import { openAppUpdate } from "../../utils/appUpdate";
 import { useLazyGetAppInfoQuery } from "./api";
 import { appInfoErrorMessage, evaluateAppInfo, resolveLogoUrl } from "./appInfo";
 import { schoolSelected } from "./schoolSlice";
@@ -142,7 +142,7 @@ export default function SchoolScreen() {
             title="Aplikasi perlu diperbarui"
             message="Perbarui aplikasi EduCore untuk melanjutkan."
           >
-            <Button title="Perbarui aplikasi" variant="secondary" onPress={openPlayStore} />
+            <Button title="Perbarui aplikasi" variant="secondary" onPress={openAppUpdate} />
           </InlineAlert>
         ) : null}
 

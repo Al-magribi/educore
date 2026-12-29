@@ -13,7 +13,8 @@
     "mock": "node mock/server.js",
     "build:dev": "npx eas-cli@latest build --profile development --platform android",
     "build:preview": "npx eas-cli@latest build --profile preview --platform android",
-    "build:prod": "npx eas-cli@latest build --profile production --platform android"
+    "build:prod": "npx eas-cli@latest build --profile production --platform android",
+    "build:apk": "npx eas-cli@latest build --profile production-apk --platform android"
   },
   "jest": {
     "preset": "jest-expo",

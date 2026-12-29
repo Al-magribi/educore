@@ -12,6 +12,7 @@ export const ALLOW_INSECURE_SERVER = APP_VARIANT === "development";
 /** Dikirim sebagai X-App-Version dan dibandingkan dengan min_app_version. */
 export const APP_VERSION = config.version ?? "0.0.0";
 
-/** Package id versi Play Store (final, docs/RANCANGAN.md §9.1). */
-export const PLAY_STORE_PACKAGE = "id.educore.app";
+/** APK rilis terbaru (README "Rilis APK"). Ganti ke Play Store setelah terbit di sana. */
+export const APP_DOWNLOAD_URL =
+  "https://github.com/Al-magribi/educore/releases/latest/download/EduCore.apk";
 

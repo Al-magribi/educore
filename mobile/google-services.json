@@ -7,6 +7,25 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:922628625840:android:93f5b844db17d4a5b9f275",
+        "android_client_info": {
+          "package_name": "id.educore.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBQrgqUNMtFWNCAzAachi-MXpiLSZ6kqN0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:922628625840:android:8e0e82b4d5d0c56cb9f275",
         "android_client_info": {
           "package_name": "id.educore.app.dev"
