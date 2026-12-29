@@ -14,6 +14,7 @@ const ExamInterface = lazy(
 // Module CBT memakai theme Muse (lihat CLAUDE.md).
 const BankListPage = withMuseTheme(BankList);
 const ExamListPage = withMuseTheme(ExamList);
+const AiConfigPage = withMuseTheme(AiConfig);
 const ExamInterfacePage = withMuseTheme(ExamInterface);
 
 const renderCbtShellRoutes = ({ LazyPage }) => (
@@ -39,8 +40,8 @@ const renderCbtShellRoutes = ({ LazyPage }) => (
     <Route
       path="/guru/ai-config"
       element={createElement(LazyPage, {
-        title: "Konfigurasi AI Guru",
-        Component: AiConfig,
+        title: "AI Assistant",
+        Component: AiConfigPage,
       })}
     />
   </Route>
