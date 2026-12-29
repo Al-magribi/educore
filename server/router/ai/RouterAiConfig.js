@@ -3,6 +3,7 @@ import crypto from "crypto";
 import multer from "multer";
 import { withTransaction, withQuery } from "../../utils/wrapper.js";
 import { authorize } from "../../middleware/authorize.js";
+import { findRate, getUsdIdrRates } from "../../utils/exchangeRate.js";
 
 const router = Router();
 const upload = multer({
@@ -568,6 +569,53 @@ router.post(
   }),
 );
 
+/**
+ * Biaya rupiah per job, memakai kurs pada tanggal tiap pemakaian (bukan kurs hari ini).
+ * Null bila kurs tidak tersedia; laporan tetap tampil dalam USD.
+ */
+const getUsageCostIdr = async (db, teacherId) => {
+  const { rows } = await db.query(
+    `SELECT
+       log.feature_code,
+       log.job_id,
+       to_char(log.created_at, 'YYYY-MM-DD') AS usage_date,
+       SUM(log.total_cost_usd)::float8 AS cost_usd
+     FROM ai_usage_log log
+     WHERE log.teacher_id = $1
+       AND log.job_id IS NOT NULL
+       AND log.total_cost_usd > 0
+       AND (
+         (log.feature_code = 'essay_grader' AND EXISTS (
+           SELECT 1 FROM cbt.c_ai_grading_job job
+           WHERE job.id = log.job_id AND job.requested_by = $1
+         ))
+         OR (log.feature_code = 'question_generator' AND EXISTS (
+           SELECT 1 FROM cbt.c_ai_question_job job
+           WHERE job.id = log.job_id AND job.requested_by = $1
+         ))
+       )
+     GROUP BY log.feature_code, log.job_id, usage_date
+     ORDER BY usage_date`,
+    [teacherId],
+  );
+
+  const today = new Date().toISOString().slice(0, 10);
+  const rates = await getUsdIdrRates(rows[0]?.usage_date || today);
+  if (!rates) return null;
+
+  const byJob = {};
+  const byFeature = {};
+  let total = 0;
+  for (const row of rows) {
+    const cost = row.cost_usd * findRate(rates, row.usage_date);
+    const jobKey = `${row.feature_code}:${row.job_id}`;
+    byJob[jobKey] = (byJob[jobKey] || 0) + cost;
+    byFeature[row.feature_code] = (byFeature[row.feature_code] || 0) + cost;
+    total += cost;
+  }
+  return { byJob, byFeature, total, latestRate: rates.at(-1) };
+};
+
 router.get(
   "/usage-report",
   authorize("teacher"),
@@ -736,20 +784,27 @@ router.get(
       [teacherId],
     );
 
+    const summary = summaryResult.rows[0];
+    const costIdr = await getUsageCostIdr(db, teacherId);
+
+    if (costIdr) {
+      summary.total_cost_idr = costIdr.total;
+      for (const [featureCode, item] of Object.entries(summary.by_feature)) {
+        item.avg_cost_per_run_idr =
+          (costIdr.byFeature[featureCode] || 0) / item.total_jobs;
+      }
+      for (const row of rowsResult.rows) {
+        row.total_cost_idr = costIdr.byJob[`${row.feature_code}:${row.job_id}`] || 0;
+      }
+    }
+
     res.json({
       code: 200,
       message: "OK",
       data: {
-        summary: summaryResult.rows[0] || {
-          total_jobs: 0,
-          completed_jobs: 0,
-          failed_jobs: 0,
-          active_jobs: 0,
-          total_tokens: 0,
-          total_cost_usd: 0,
-          by_feature: {},
-        },
-        rows: rowsResult.rows || [],
+        summary,
+        rows: rowsResult.rows,
+        exchange_rate: costIdr?.latestRate || null,
       },
     });
   }),
