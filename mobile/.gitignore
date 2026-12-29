@@ -17,6 +17,9 @@ expo-env.d.ts
 *.p12
 *.key
 *.mobileprovision
+# Kunci service account Firebase (rahasia). google-services.json boleh di-commit.
+*firebase-adminsdk*.json
+*service-account*.json
 
 # Metro
 .metro-health-check*

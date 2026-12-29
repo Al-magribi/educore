@@ -35,6 +35,10 @@ export default {
     platforms: ["android"],
     android: {
       package: `${BASE_PACKAGE}${PACKAGE_SUFFIX}`,
+      // Config Firebase (FCM) untuk push. Isinya bukan rahasia. Baru memuat paket
+      // .dev; build varian lain gagal bila paketnya belum ada di file ini. Setelah
+      // .preview dan production didaftarkan di Firebase, hapus syarat IS_DEV.
+      ...(IS_DEV && { googleServicesFile: "./google-services.json" }),
       adaptiveIcon: {
         backgroundColor: LOGO_BG,
         foregroundImage: "./assets/android-icon-foreground.png",
